@@ -66,4 +66,51 @@ public class RepuestoRepositoryTest {
         assertThat(bosch.get(0).getCodigo()).isEqualTo("FIL-BOSCH-002");
     }
 
+    @Test
+    @DisplayName("existsByCodigo retorna true si existe el repuesto")
+    void existsByCodigo() {
+        assertThat(repositorio.existsByCodigo("BAT-VOLTA-003")).isTrue();
+        assertThat(repositorio.existsByCodigo("XXX-NOEXISTE")).isFalse();
+    }
+
+    @Test
+    @DisplayName("findRepuestosConStockBajo retorna los repuestos con stock menor al umbral")
+    void findRepuestosConStockBajo() {
+        List<Repuesto> bajos = repositorio.findRepuestosConStockBajo(10);
+        assertThat(bajos).hasSize(2);
+        assertThat(bajos.get(0).getStock()).isLessThan(bajos.get(1).getStock());
+    }
+
+    @Test
+    @DisplayName("buscarEnDescripcion hace búsqueda case-insensitive")
+    void buscarEnDescripcion() {
+        List<Repuesto> encontrados = repositorio.buscarEnDescripcion("toyota");
+        assertThat(encontrados).hasSize(1);
+        assertThat(encontrados.get(0).getCodigo()).isEqualTo("EMP-TOYOTA-001");
+    }
+
+    @Test
+    @DisplayName("@PrePersist establece las fechas createdAt y updatedAt")
+    void prePersist_estableceFechas(){
+        Repuesto nuevo = repositorio.save(Repuesto.builder()
+                .codigo("BUJ-NGK-010")
+                .descripcion("Bujía NGK estándar")
+                .division("DENSO")
+                .precio(new BigDecimal("12.00"))
+                .stock(200)
+                .build());
+
+        assertThat(nuevo.getCreatedAt()).isNotNull();
+        assertThat(nuevo.getUpdatedAt()).isNotNull();
+
+    }
+
+    @Test
+    @DisplayName("calcularValorInventarioPorDivision suma precio * stock")
+    void calcularValorInventario() {
+        // EMPAQUETADURAS: 185 * 42 = 7770
+        BigDecimal valor = repositorio.calcularValorInventarioPorDivision("EMPAQUETADURAS");
+        assertThat(valor).isEqualByComparingTo(new BigDecimal("7770.00")); // 185 * 42
+    }
+
 }

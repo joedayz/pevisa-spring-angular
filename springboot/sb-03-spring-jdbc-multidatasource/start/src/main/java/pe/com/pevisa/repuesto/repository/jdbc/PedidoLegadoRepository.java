@@ -45,38 +45,65 @@ public class PedidoLegadoRepository {
 
     private final JdbcClient jdbc;
 
-    // TODO 8: agregar @Qualifier
-    public PedidoLegadoRepository(JdbcClient jdbc) {
+    public PedidoLegadoRepository(@Qualifier("legadoJdbcClient") JdbcClient jdbc) {
         this.jdbc = jdbc;
     }
 
-    // TODO 9
     public List<Pedido> findAll() {
-        return List.of();
+        log.info("findAll() - Consultando todos los pedidos del datasource legado");
+        return jdbc.sql("SELECT * FROM pedidos ORDER BY fecha_pedido DESC")
+                .query(Pedido.class)
+                .list();
     }
 
-    // TODO 10
     public Optional<Pedido> findByNumeroPedido(String numeroPedido) {
-        return Optional.empty();
+        return jdbc.sql("SELECT * FROM pedidos WHERE numero_pedido = :numero")
+                .param("numero", numeroPedido)
+                .query(Pedido.class)
+                .optional();
     }
 
-    // TODO 11
+
     public List<Pedido> findByCodigoRepuesto(String codigoRepuesto) {
-        return List.of();
+        log.info("Buscando pedidos del repuesto={}", codigoRepuesto);
+        return jdbc.sql("""
+                SELECT * FROM pedidos
+                WHERE codigo_repuesto = :codigo
+                ORDER BY fecha_pedido DESC
+                """)
+                .param("codigo", codigoRepuesto)
+                .query(Pedido.class)
+                .list();
     }
 
-    // TODO 12
     public List<Pedido> findByEstado(String estado) {
-        return List.of();
+        log.info("Buscando pedidos con estado={}", estado);
+        return jdbc.sql("""
+                SELECT * FROM pedidos
+                WHERE estado = :estado
+                ORDER BY fecha_pedido DESC
+                """)
+                .param("estado", estado)
+                .query(Pedido.class)
+                .list();
     }
 
-    // TODO 13
     public long contarPorEstado(String estado) {
-        return 0L;
+        return jdbc.sql("""
+                SELECT COUNT(*) FROM pedidos
+                WHERE estado = :estado
+                """)
+                .param("estado", estado)
+                .query(Long.class)
+                .single();
     }
 
-    // TODO 14
+
     public Optional<ResumenVentasResponse> resumenVentas(String codigoRepuesto) {
-        return Optional.empty();
+        log.info("Ejecutando procedimiento resumenVentas para repuesto={}", codigoRepuesto);
+        return jdbc.sql("SELECT * FROM resumen_ventas_repuesto(:codigo)")
+                .param("codigo", codigoRepuesto)
+                .query(ResumenVentasResponse.class)
+                .optional();
     }
 }

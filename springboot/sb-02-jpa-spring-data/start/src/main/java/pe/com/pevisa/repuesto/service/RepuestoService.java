@@ -2,6 +2,9 @@ package pe.com.pevisa.repuesto.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import pe.com.pevisa.repuesto.dto.PageResponse;
@@ -32,23 +35,37 @@ public class RepuestoService {
     private final RepuestoRepository repositorio;
 
     public List<RepuestoResponse> listar() {
+        log.info("Listando todos los repuestos");
         return repositorio.findAll().stream().map(this::toResponse).toList();
     }
 
     public RepuestoResponse buscarPorId(Long id) {
+        log.info("Buscando repuesto con id={}", id);
         return repositorio.findById(id)
                 .map(this::toResponse)
                 .orElseThrow(() -> new RepuestoNotFoundException(id));
     }
 
     public List<RepuestoResponse> buscarPorDivision(String division) {
+        log.info("Buscando repuestos con division={}", division);
         return repositorio.findByDivisionIgnoreCase(division).stream()
                 .map(this::toResponse).toList();
     }
 
-    // TODO 15
     public PageResponse<RepuestoResponse> listarPaginado(int pagina, int tamano, String ordenarPor) {
-        return null; // implementar
+        log.info("Listando repuestos paginados: pagina={}, tamano={}, ordenarPor={}", pagina, tamano, ordenarPor);
+
+        PageRequest pageRequest = PageRequest.of(pagina, tamano, Sort.by(ordenarPor));
+        Page<Repuesto> page = repositorio.findAll(pageRequest);
+
+        return PageResponse.<RepuestoResponse>builder()
+                .contenido(page.getContent().stream().map(this::toResponse).toList())
+                .paginaActual(page.getNumber())
+                .totalPaginas(page.getTotalPages())
+                .totalElementos(page.getTotalElements())
+                .tamanioPagina(page.getSize())
+                .ultima(page.isLast())
+                .build();
     }
 
     public List<RepuestoResponse> buscarConStockBajo(int umbral) {
@@ -63,9 +80,16 @@ public class RepuestoService {
 
     @Transactional
     public RepuestoResponse crear(RepuestoRequest request) {
-        // TODO 14: usar existsByCodigo en lugar de findByCodigo().ifPresent()
+        log.info("Creando repuesto con codigo={}", request.codigo());
+
+        if(repositorio.existsByCodigo(request.codigo())) {
+            throw new IllegalArgumentException("Ya existe un repuesto con el código: " + request.codigo());
+        }
+
         Repuesto nuevo = toModel(request);
-        return toResponse(repositorio.save(nuevo));
+        Repuesto guardado = repositorio.save(nuevo);
+        log.info("Repuesto creado con id={}", guardado.getId());
+        return toResponse(guardado);
     }
 
     @Transactional

@@ -80,7 +80,7 @@ public class RepuestoService {
         e.setCodigo(request.getCodigo());
         e.setDescripcion(request.getDescripcion());
         e.setDivision(request.getDivision());
-        // TODO 6: e.setMarca(...)
+        e.setMarca(request.getMarca());
         e.setPrecio(request.getPrecio());
         e.setStock(request.getStock());
         return toResponse(repositorio.save(e));
@@ -96,7 +96,7 @@ public class RepuestoService {
         return RepuestoResponse.builder()
                 .id(r.getId()).codigo(r.getCodigo())
                 .descripcion(r.getDescripcion()).division(r.getDivision())
-                // TODO 4: .marca(r.getMarca())
+                .marca(r.getMarca())
                 .precio(r.getPrecio()).stock(r.getStock())
                 .estadoStock(calcularEstado(r.getStock()))
                 .createdAt(r.getCreatedAt()).updatedAt(r.getUpdatedAt())
@@ -107,7 +107,7 @@ public class RepuestoService {
         return Repuesto.builder()
                 .codigo(req.getCodigo()).descripcion(req.getDescripcion())
                 .division(req.getDivision())
-                // TODO 5: .marca(req.getMarca())
+                .marca(req.getMarca())
                 .precio(req.getPrecio()).stock(req.getStock())
                 .build();
     }

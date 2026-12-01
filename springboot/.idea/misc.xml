@@ -11,6 +11,8 @@
         <option value="$PROJECT_DIR$/sb-02-jpa-spring-data/solution/pom.xml" />
         <option value="$PROJECT_DIR$/sb-03-spring-jdbc-multidatasource/start/pom.xml" />
         <option value="$PROJECT_DIR$/sb-03-spring-jdbc-multidatasource/solution/pom.xml" />
+        <option value="$PROJECT_DIR$/sb-04-flyway/start/pom.xml" />
+        <option value="$PROJECT_DIR$/sb-05-redis-cache/start/pom.xml" />
       </list>
     </option>
   </component>

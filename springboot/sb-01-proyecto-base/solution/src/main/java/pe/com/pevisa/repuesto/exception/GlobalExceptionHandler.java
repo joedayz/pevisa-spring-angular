@@ -24,9 +24,10 @@ import java.util.stream.Collectors;
  *   - Errores de constraint de BD
  *   - Logging estructurado de cada error
  *
- * AOP (Aspect-Oriented Programming) entrará en escena en SB-10 (Auditoría).
- * Este @ControllerAdvice ya usa el mismo mecanismo por debajo (proxies),
- * pero sin que lo veamos explícitamente todavía.
+ * Esto no es AOP: lo resuelve Spring MVC (el DispatcherServlet delega la
+ * excepción al método @ExceptionHandler que corresponda).
+ * El AOP aparece con @Transactional (SB-02) y @Cacheable (SB-05), que envuelven
+ * el bean en un proxy, y lo escribimos nosotros en SB-10 (Auditoría).
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {

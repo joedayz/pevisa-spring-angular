@@ -16,7 +16,7 @@ public class RepuestoResponse {
     private String codigo;
     private String descripcion;
     private String division;
-    // TODO 3: agregar marca
+    private String marca;
     private BigDecimal precio;
     private Integer stock;
     private String estadoStock;

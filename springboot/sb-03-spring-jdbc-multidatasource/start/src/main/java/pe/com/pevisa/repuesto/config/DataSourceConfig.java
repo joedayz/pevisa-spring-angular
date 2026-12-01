@@ -2,8 +2,8 @@ package pe.com.pevisa.repuesto.config;
 
 import jakarta.persistence.EntityManagerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -19,84 +19,83 @@ import javax.sql.DataSource;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * TODO 1: Anotar esta clase con @Configuration, @EnableTransactionManagement
- *         y @EnableJpaRepositories apuntando a:
- *           basePackages     = "pe.com.pevisa.repuesto.repository.jpa"
- *           entityManagerFactoryRef = "principalEntityManagerFactory"
- *           transactionManagerRef   = "principalTransactionManager"
- *
- *         Pregunta: ¿por qué necesitamos @EnableJpaRepositories aquí
- *                   si Spring Boot normalmente lo hace automático?
- *
- * TODO 2: Crear el bean principalDataSourceProperties() con:
- *           @Bean("principalDataSourceProperties")
- *           @ConfigurationProperties("spring.datasource")
- *
- * TODO 3: Crear el bean principalDataSource() con:
- *           @Bean @Primary
- *           @ConfigurationProperties("spring.datasource.hikari")
- *           Pregunta: ¿qué hace @Primary? ¿cuándo NO lo usarías?
- *
- * TODO 4: Crear principalEntityManagerFactory() — el bean que configura JPA:
- *           - new HibernateJpaVendorAdapter()
- *           - setPackagesToScan("pe.com.pevisa.repuesto.model")
- *           - setJpaPropertyMap(props) con hibernate.hbm2ddl.auto, show_sql, etc.
- *
- * TODO 5: Crear principalTransactionManager() con @Bean @Primary
- *           Recibe EntityManagerFactory y retorna JpaTransactionManager.
- *
- * TODO 6: Crear legadoDataSourceProperties() y legadoDataSource() SIN @Primary
- *           Leen de "spring.datasource-legado.*"
- *           Pregunta: ¿qué pasa si olvidas el qualifier al inyectar este DataSource?
- *
- * TODO 7: Crear legadoJdbcClient() que retorna JdbcClient.create(legadoDataSource)
- *           Con @Bean("legadoJdbcClient") para poder inyectarlo por nombre.
- */
+@Configuration
 @EnableTransactionManagement
-// TODO 1: completar anotaciones
+@EnableJpaRepositories(
+        basePackages = "pe.com.pevisa.repuesto.repository.jpa",
+        entityManagerFactoryRef = "principalEntityManagerFactory",
+        transactionManagerRef = "principalTransactionManager")
 public class DataSourceConfig {
 
     // ════════════════════════════════════════════════════════
-    // DATASOURCE PRINCIPAL
+    // DATASOURCE PRINCIPAL -  JPA
     // ════════════════════════════════════════════════════════
 
-    // TODO 2
+    @Bean
+    @Primary
+    @ConfigurationProperties("spring.datasource.hikari")
+    public DataSource principalDataSource(@Qualifier("principalDataSourceProperties") DataSourceProperties props) {
+        return props.initializeDataSourceBuilder().build();
+    }
+
+    @Bean("principalDataSourceProperties")
+    @ConfigurationProperties("spring.datasource")
     public DataSourceProperties principalDataSourceProperties() {
         return new DataSourceProperties();
     }
 
-    // TODO 3
-    public DataSource principalDataSource(DataSourceProperties props) {
-        return props.initializeDataSourceBuilder().build();
+    @Bean("principalEntityManagerFactory")
+    @Primary
+    public LocalContainerEntityManagerFactoryBean principalEntityManagerFactory(
+            @Qualifier("principalDataSource") DataSource dataSource) {
+
+        HibernateJpaVendorAdapter adapter = new HibernateJpaVendorAdapter();
+        adapter.setGenerateDdl(true);
+
+        Map<String, Object> props = new HashMap<>();
+        props.put("hibernate.hbm2ddl.auto", "create-drop");
+        props.put("hibernate.show_sql", true);
+        props.put("hibernate.format_sql", true);
+        props.put("hibernate.jdbc.batch_size", 50);
+
+        LocalContainerEntityManagerFactoryBean factory = new LocalContainerEntityManagerFactoryBean();
+        factory.setDataSource(dataSource);
+        factory.setPackagesToScan("pe.com.pevisa.repuesto.model");
+        factory.setJpaVendorAdapter(adapter);
+        factory.setJpaPropertyMap(props);
+
+        return factory;
     }
 
-    // TODO 4
-    public LocalContainerEntityManagerFactoryBean principalEntityManagerFactory(DataSource dataSource) {
-        return new LocalContainerEntityManagerFactoryBean();
-    }
-
-    // TODO 5
-    public PlatformTransactionManager principalTransactionManager(EntityManagerFactory emf) {
+    @Bean("principalTransactionManager")
+    @Primary
+    public PlatformTransactionManager principalTransactionManager(@Qualifier("principalEntityManagerFactory")
+                                                                  EntityManagerFactory emf) {
         return new JpaTransactionManager(emf);
     }
 
     // ════════════════════════════════════════════════════════
-    // DATASOURCE LEGADO
+    // DATASOURCE LEGADO - JDBC
     // ════════════════════════════════════════════════════════
 
-    // TODO 6
+    @Bean("legadoDataSource")
+    @ConfigurationProperties("spring.datasource-legado.hikari")
+    public DataSource legadoDataSource(@Qualifier("legadoDataSourceProperties")
+                                                     DataSourceProperties props) {
+        return props.initializeDataSourceBuilder().build();
+    }
+
+    @Bean("legadoDataSourceProperties")
+    @ConfigurationProperties("spring.datasource-legado")
     public DataSourceProperties legadoDataSourceProperties() {
         return new DataSourceProperties();
     }
 
-    // TODO 6
-    public DataSource legadoDataSource(DataSourceProperties props) {
-        return props.initializeDataSourceBuilder().build();
-    }
-
-    // TODO 7
-    public JdbcClient legadoJdbcClient(DataSource dataSource) {
+    @Bean("legadoJdbcClient")
+    public JdbcClient legadoJdbcClient(@Qualifier("legadoDataSource") DataSource dataSource) {
         return JdbcClient.create(dataSource);
     }
 }
+
+
+

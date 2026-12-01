@@ -38,13 +38,17 @@ public class PedidoService {
     }
 
     public PedidoResponse buscarPorNumero(String numeroPedido) {
-        // TODO 16b: orElseThrow con PedidoNotFoundException
-        return null;
+        return pedidoRepo.findByNumeroPedido(numeroPedido)
+                .map(this::toResponse)
+                .orElseThrow(() -> new PedidoNotFoundException(numeroPedido));
     }
 
     public List<PedidoResponse> buscarPorRepuesto(String codigoRepuesto) {
-        // TODO 16c
-        return List.of();
+       log.info("Buscando pedidos por repuesto={}", codigoRepuesto);
+        return pedidoRepo.findByCodigoRepuesto(codigoRepuesto)
+                .stream()
+                .map(this::toResponse)
+                .toList();
     }
 
     public List<PedidoResponse> buscarPorEstado(String estado) {
@@ -53,12 +57,26 @@ public class PedidoService {
     }
 
     public ResumenVentasResponse obtenerResumenVentas(String codigoRepuesto) {
-        // TODO 16e: si Optional.empty() devolver ResumenVentasResponse con ceros
-        return null;
+        log.info("Obteniendo resumen de ventas para repuesto={}", codigoRepuesto);
+        return pedidoRepo.resumenVentas(codigoRepuesto)
+                .orElse(ResumenVentasResponse.builder()
+                        .codigoRepuesto(codigoRepuesto)
+                        .totalUnidades(0L)
+                        .numPedidos(0L)
+                        .build());
     }
 
     private PedidoResponse toResponse(Pedido p) {
-        // TODO 17
-        return null;
+        return PedidoResponse.builder()
+                .id(p.getId())
+                .numeroPedido(p.getNumeroPedido())
+                .codigoRepuesto(p.getCodigoRepuesto())
+                .distribuidor(p.getDistribuidor())
+                .cantidad(p.getCantidad())
+                .precioUnitario(p.getPrecioUnitario())
+                .total(p.getTotal())
+                .estado(p.getEstado())
+                .fechaPedido(p.getFechaPedido())
+                .build();
     }
 }

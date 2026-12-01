@@ -3,16 +3,18 @@
   <component name="CompilerConfiguration">
     <annotationProcessing>
       <profile default="true" name="Default" enabled="true" />
-      <profile name="Annotation profile for sb-02-jpa-spring-data" enabled="true">
+      <profile name="Annotation profile for sb-05-redis-cache" enabled="true">
         <sourceOutputDir name="target/generated-sources/annotations" />
         <sourceTestOutputDir name="target/generated-test-sources/test-annotations" />
         <outputRelativeToContentRoot value="true" />
         <processorPath useClasspath="false">
           <entry name="$MAVEN_REPOSITORY$/org/projectlombok/lombok/1.18.48/lombok-1.18.48.jar" />
         </processorPath>
-        <module name="sb-01-proyecto-base" />
+        <module name="sb-05-redis-cache" />
         <module name="sb-02-jpa-spring-data (1)" />
+        <module name="sb-01-proyecto-base" />
         <module name="sb-04-flyway" />
+        <module name="sb-04-flyway (1)" />
         <module name="sb-01-proyecto-base (1)" />
         <module name="sb-03-spring-jdbc-multidatasource" />
         <module name="sb-03-spring-jdbc-multidatasource (1)" />
@@ -29,6 +31,8 @@
       <module name="sb-03-spring-jdbc-multidatasource" options="-parameters" />
       <module name="sb-03-spring-jdbc-multidatasource (1)" options="-parameters" />
       <module name="sb-04-flyway" options="-parameters" />
+      <module name="sb-04-flyway (1)" options="-parameters" />
+      <module name="sb-05-redis-cache" options="-parameters" />
     </option>
   </component>
 </project>

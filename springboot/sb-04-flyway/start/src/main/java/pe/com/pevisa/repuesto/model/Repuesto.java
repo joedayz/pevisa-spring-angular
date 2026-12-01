@@ -34,7 +34,8 @@ public class Repuesto {
     @Column(name = "division", nullable = false, length = 50)
     private String division;
 
-    // TODO 1: agregar campo marca aquí
+    @Column(name = "marca", nullable = false, length = 100)
+    private String marca;
 
     @Column(name = "precio", nullable = false, precision = 12, scale = 2)
     private BigDecimal precio;

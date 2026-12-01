@@ -42,7 +42,7 @@
 
 <header>
   <h1>SB-01 · Proyecto base y arquitectura en capas</h1>
-  <p>PEVISA Repuestos · Spring Boot 3.3 · Java 21 · Sesión 1 de 15</p>
+  <p>PEVISA Repuestos · Spring Boot 4.1 · Java 25 · Sesión 1 de 15</p>
 </header>
 
 <main>
@@ -229,10 +229,12 @@ nuestro propio formato. Es el estándar de la industria para errores de API REST
 
 <div class="aviso">
   <strong>Nota sobre AOP:</strong><br>
-  <code>@RestControllerAdvice</code> usa el mismo mecanismo que AOP (proxies dinámicos)
-  para interceptar excepciones de cualquier controller sin que el controller lo sepa.
-  En <strong>SB-10 (Auditoría)</strong> haremos AOP explícitamente: crearemos aspectos
-  que interceptan llamadas al Service para registrar quién hizo qué y cuándo,
+  <code>@RestControllerAdvice</code> no es AOP. Lo resuelve Spring MVC: cuando un controller lanza
+  una excepción, el <code>DispatcherServlet</code> busca un método <code>@ExceptionHandler</code>
+  compatible entre los <code>@ControllerAdvice</code> registrados y le delega la respuesta.
+  El AOP aparece por primera vez con <code>@Transactional</code> (SB-02) y <code>@Cacheable</code> (SB-05),
+  que sí envuelven los beans en proxies. En <strong>SB-10 (Auditoría)</strong> escribiremos
+  nuestro propio aspecto: interceptará llamadas al Service para registrar quién hizo qué y cuándo,
   sin modificar ningún método del Service.
 </div>
 

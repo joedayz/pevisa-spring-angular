@@ -51,6 +51,9 @@ public interface RepuestoRepository extends JpaRepository<Repuesto, Long> {
     @Query("SELECT r FROM Repuesto r WHERE LOWER(r.descripcion) LIKE LOWER(CONCAT('%', :termino, '%'))")
     List<Repuesto> buscarEnDescripcion(@Param("termino") String termino);
 
+    @Query("SELECT SUM(r.precio * r.stock) FROM Repuesto r WHERE r.division = :division")
+    BigDecimal calcularValorInventarioPorDivision(@Param("division") String division);
+
     // Paginación
 
     // JPQL

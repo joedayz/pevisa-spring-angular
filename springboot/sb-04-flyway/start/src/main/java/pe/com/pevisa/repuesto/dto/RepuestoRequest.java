@@ -22,7 +22,9 @@ public class RepuestoRequest {
     @NotBlank(message = "La división es obligatoria")
     private String division;
 
-    // TODO 2: agregar marca
+    @NotBlank(message = "La marca es obligatoria")
+    @Size(max = 100)
+    private String marca;
 
     @NotNull(message = "El precio es obligatorio")
     @DecimalMin(value = "0.01")

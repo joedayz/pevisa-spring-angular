@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SB-05 · Caché con Redis · PEVISA</title>
+<style>
+  :root { --verde:#16342c; --papel:#f6f3ec; --linea:#ddd4c4; --menta:#e7f3ee; --rojo:#c0392b; --azul:#1a5276; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.5 "Segoe UI",system-ui,sans-serif; background:var(--papel); color:#14211c; }
+  header { background:var(--verde); color:#f7f4ee; padding:1.6rem 7vw; }
+  header h1 { margin:0; font-size:2rem; }
+  header p  { margin:.3rem 0 0; opacity:.8; }
+  main { padding:1rem 7vw 3rem; max-width:1100px; }
+  h2 { margin-top:2rem; color:var(--verde); border-bottom:2px solid var(--linea); padding-bottom:.3rem; }
+  h3 { margin-top:1.4rem; color:#2c5f52; }
+  pre { background:#14211c; color:#f4f1ea; padding:1rem 1.2rem; border-radius:10px; overflow-x:auto; font-size:.91rem; line-height:1.5; }
+  code { font-family:ui-monospace,Menlo,Consolas,monospace; }
+  pre code { color:inherit; }
+  .caja    { background:var(--menta); border-radius:10px; padding:.8rem 1.1rem; margin:.8rem 0; }
+  .aviso   { background:#fef9e7; border-left:4px solid #f1c40f; padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .peligro { background:#fdedec; border-left:4px solid var(--rojo); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .aop     { background:#eaf2f8; border-left:4px solid var(--azul); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .tabla   { width:100%; border-collapse:collapse; background:#fff; margin:.8rem 0; }
+  .tabla th,.tabla td { border:1px solid var(--linea); padding:.5rem .8rem; text-align:left; vertical-align:top; }
+  .tabla th { background:var(--verde); color:#fff; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+  @media(max-width:750px){.grid2{grid-template-columns:1fr;}}
+  .flujo { display:flex; align-items:center; gap:.5rem; flex-wrap:wrap; margin:.6rem 0; font-size:.95rem; }
+  .f-caja  { background:var(--azul); color:#fff; padding:.4rem .9rem; border-radius:8px; }
+  .f-verde { background:var(--verde); color:#fff; padding:.4rem .9rem; border-radius:8px; }
+  .f-rojo  { background:var(--rojo); color:#fff; padding:.4rem .9rem; border-radius:8px; }
+  .f-flecha { color:#888; font-size:1.2rem; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>SB-05 · Caché con Redis</h1>
+  <p>PEVISA Repuestos · Spring Boot 4.1 · Java 25 · Sesión 5 de 15</p>
+</header>
+
+<main>
+
+<h2>El problema</h2>
+
+<p>Hasta SB-04 cada <code>GET /api/v1/repuestos/7</code> ejecuta una consulta en Postgres,
+aunque el repuesto no haya cambiado desde ayer. El catálogo se lee muchas más veces de las que se modifica:
+un distribuidor consulta el mismo repuesto varias veces, y la pantalla de Angular pide las mismas listas
+por división en cada visita.</p>
+
+<div class="caja">
+  <strong>Qué aprenden hoy:</strong>
+  <ul style="margin:.4rem 0">
+    <li>Qué datos conviene cachear y cuáles no</li>
+    <li><code>@Cacheable</code>, <code>@CacheEvict</code> y <code>@Caching</code> sobre el Service existente</li>
+    <li>Por qué la caché debe ser distribuida cuando hay más de una instancia</li>
+    <li>TTL por caché, prefijo de llaves y serialización JSON con Jackson 3</li>
+    <li>Cómo funciona el proxy que hay detrás de las anotaciones (primer vistazo a AOP)</li>
+    <li>Qué puede salir mal: datos viejos, Redis caído, fugas de información</li>
+  </ul>
+</div>
+
+<h2>Cómo funciona</h2>
+
+<div class="flujo">
+  <div class="f-verde">GET /repuestos/7</div><div class="f-flecha">→</div>
+  <div class="f-caja">Controller</div><div class="f-flecha">→</div>
+  <div class="f-caja">Proxy de caché</div><div class="f-flecha">→</div>
+  <div class="f-rojo">Redis: ¿existe "pevisa:repuestos:7"?</div>
+</div>
+<div class="flujo">
+  <strong>Hit:</strong>&nbsp;Redis devuelve el JSON → el método del Service <strong>no se ejecuta</strong>.
+</div>
+<div class="flujo">
+  <strong>Miss:</strong>&nbsp;se ejecuta el método → consulta Postgres → el proxy guarda el resultado en Redis con TTL → responde.
+</div>
+
+<h2>Qué cachear y qué no</h2>
+
+<table class="tabla">
+  <thead><tr><th>Método</th><th>¿Cache?</th><th>Motivo</th></tr></thead>
+  <tbody>
+    <tr><td><code>buscarPorId</code></td><td>Sí, 10 min</td><td>Lectura por llave primaria, muy repetida, cambia poco.</td></tr>
+    <tr><td><code>buscarPorDivision</code></td><td>Sí, 5 min</td><td>Pocas divisiones y muchas lecturas. Se invalida con cada escritura.</td></tr>
+    <tr><td><code>obtenerResumenVentas</code> (legado)</td><td>Sí, 30 min</td><td>La función de BD recorre el historial del ERP, que cambia poco y no podemos optimizar. Esta aplicación nunca escribe en el legado, así que el TTL es la única invalidación.</td></tr>
+    <tr><td><code>listarPaginado</code> y <code>listar</code></td><td>No</td><td>La llave depende de página, tamaño y orden, y cualquier escritura invalida todas las combinaciones.</td></tr>
+    <tr><td><code>buscarConStockBajo</code></td><td>No</td><td>El stock cambia con cada venta. Quien reabastece necesita el dato actual.</td></tr>
+  </tbody>
+</table>
+
+<div class="aviso">
+  <strong>Regla práctica:</strong> cachea lo que se lee mucho, cambia poco y tolera estar desactualizado
+  hasta el TTL. Si el negocio no tolera un dato de hace 5 minutos, no se cachea.
+</div>
+
+<h2>1. Infraestructura</h2>
+
+<pre><code>docker compose up -d
+docker compose ps          # postgres, postgres-legado y redis en "healthy"
+
+# Cliente de Redis dentro del contenedor
+docker exec -it pevisa-redis redis-cli ping     # PONG</code></pre>
+
+<p>El servicio nuevo en <code>docker-compose.yml</code>:</p>
+<pre><code>redis:
+  image: redis:7-alpine
+  command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+  ports: ["6379:6379"]</code></pre>
+
+<p><code>maxmemory</code> con <code>allkeys-lru</code> hace que, si Redis se llena, descarte las llaves
+menos usadas en vez de rechazar escrituras. Es el comportamiento esperado de una caché.</p>
+
+<h2>2. Dependencias y configuración</h2>
+
+<pre><code>&lt;dependency&gt;
+  &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+  &lt;artifactId&gt;spring-boot-starter-cache&lt;/artifactId&gt;
+&lt;/dependency&gt;
+&lt;dependency&gt;
+  &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+  &lt;artifactId&gt;spring-boot-starter-data-redis&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+
+<pre><code># application.yml
+spring:
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 2s        # si Redis no responde en 2 s, falla en vez de colgar la API
+  cache:
+    type: redis</code></pre>
+
+<h2>3. RedisCacheConfig</h2>
+
+<pre><code>@Configuration
+@EnableCaching(proxyTargetClass = true)
+public class RedisCacheConfig {
+
+    public static final String REPUESTOS = "repuestos";
+    public static final String REPUESTOS_POR_DIVISION = "repuestosPorDivision";
+    public static final String RESUMEN_VENTAS = "resumenVentas";
+
+    @Bean
+    public CacheManager cacheManager(RedisConnectionFactory cf) {
+        RedisCacheConfiguration base = RedisCacheConfiguration.defaultCacheConfig()
+            .serializeKeysWith(SerializationPair.fromSerializer(new StringRedisSerializer()))
+            .serializeValuesWith(SerializationPair.fromSerializer(valueSerializer()))
+            .computePrefixWith(nombre -&gt; "pevisa:" + nombre + ":")
+            .disableCachingNullValues()
+            .entryTtl(Duration.ofMinutes(5));
+
+        return RedisCacheManager.builder(cf)
+            .cacheDefaults(base)
+            .withCacheConfiguration(REPUESTOS,              base.entryTtl(Duration.ofMinutes(10)))
+            .withCacheConfiguration(REPUESTOS_POR_DIVISION, base.entryTtl(Duration.ofMinutes(5)))
+            .withCacheConfiguration(RESUMEN_VENTAS,         base.entryTtl(Duration.ofMinutes(30)))
+            .transactionAware()
+            .build();
+    }
+}</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>Decisión</th><th>Por qué</th></tr></thead>
+  <tbody>
+    <tr><td>Llaves con <code>StringRedisSerializer</code> y prefijo <code>pevisa:nombre:</code></td><td>Las llaves se leen en <code>redis-cli</code> (<code>pevisa:repuestos:7</code>) y no chocan con otras aplicaciones que compartan el Redis.</td></tr>
+    <tr><td>Valores en JSON, no serialización de Java</td><td>Se pueden inspeccionar a mano y no se rompen al cambiar la clase.</td></tr>
+    <tr><td><code>entryTtl</code> en todas las cachés</td><td>Una entrada sin TTL es un dato viejo que nunca se corrige solo.</td></tr>
+    <tr><td><code>disableCachingNullValues</code></td><td>Un "no encontrado" no debe quedar fijo en Redis.</td></tr>
+    <tr><td><code>transactionAware()</code></td><td>El evict se aplica después del commit y no se aplica si hay rollback. Sin esto, otro hilo puede leer el dato viejo de Postgres justo después del evict y volver a guardarlo en la caché.</td></tr>
+  </tbody>
+</table>
+
+<h2>4. Las anotaciones en el Service</h2>
+
+<p>La lógica del Service no cambia. Solo se agregan anotaciones:</p>
+
+<pre><code>@Cacheable(cacheNames = REPUESTOS, key = "#id")
+public RepuestoResponse buscarPorId(Long id) {
+    log.info("CACHE MISS: consultando Postgres, repuesto id={}", id);
+    return repositorio.findById(id)
+            .map(this::toResponse)
+            .orElseThrow(() -&gt; new RepuestoNotFoundException(id));
+}
+
+// "bosch" y "BOSCH" comparten entrada porque la consulta ignora mayúsculas
+@Cacheable(cacheNames = REPUESTOS_POR_DIVISION, key = "#division.toUpperCase()")
+public List&lt;RepuestoResponse&gt; buscarPorDivision(String division) { ... }
+
+@Caching(evict = {
+    @CacheEvict(cacheNames = REPUESTOS, key = "#id"),
+    @CacheEvict(cacheNames = REPUESTOS_POR_DIVISION, allEntries = true)
+})
+@Transactional
+public RepuestoResponse actualizar(Long id, RepuestoRequest request) { ... }</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>Anotación</th><th>Qué hace</th></tr></thead>
+  <tbody>
+    <tr><td><code>@Cacheable</code></td><td>Si la llave existe, devuelve el valor y no ejecuta el método. Si no, ejecuta y guarda el resultado.</td></tr>
+    <tr><td><code>@CacheEvict</code></td><td>Borra una llave (<code>key</code>) o todas las de esa caché (<code>allEntries = true</code>).</td></tr>
+    <tr><td><code>@CachePut</code></td><td>Ejecuta siempre el método y reemplaza el valor. No lo usamos hoy: evict es más simple y no puede dejar un valor equivocado.</td></tr>
+    <tr><td><code>@Caching</code></td><td>Agrupa varias operaciones de caché sobre un mismo método.</td></tr>
+  </tbody>
+</table>
+
+<div class="aviso">
+  <strong>Los errores no se cachean.</strong> Si <code>buscarPorId(99)</code> lanza
+  <code>RepuestoNotFoundException</code>, no se guarda nada y la siguiente llamada vuelve a consultar.
+</div>
+
+<h2>5. Primer vistazo a AOP: el proxy</h2>
+
+<div class="aop">
+  <strong>¿Quién ejecuta <code>@Cacheable</code>?</strong> Ni el Controller ni el Service. Al arrancar,
+  Spring detecta las anotaciones y reemplaza el bean <code>RepuestoService</code> por un <em>proxy</em>:
+  una clase generada que hereda del Service y se interpone en cada llamada.
+  <pre style="margin:.6rem 0"><code>Controller → [ Proxy: caché → transacción ] → RepuestoService real → Repository</code></pre>
+  Esa técnica de agregar comportamiento (caché, transacción, seguridad, logs) alrededor de un método sin
+  modificarlo se llama <strong>AOP</strong> (programación orientada a aspectos).
+  Ya la usábamos sin nombrarla: <code>@Transactional</code> desde SB-02 funciona igual.
+  En <strong>SB-10 (Auditoría)</strong> escribiremos nuestro propio aspecto.
+</div>
+
+<div class="peligro">
+  <strong>Consecuencia práctica: la autollamada no pasa por el proxy.</strong><br>
+  Si dentro de <code>RepuestoService</code> un método llama a <code>this.buscarPorId(1L)</code>,
+  la llamada va directo al objeto real y la caché se ignora. Lo mismo vale para <code>@Transactional</code>.
+  La caché solo actúa cuando otro bean llama al Service (Controller → Service).
+  Por eso <code>actualizar()</code> no usa <code>buscarPorId()</code> internamente: consulta el repositorio directamente.
+</div>
+
+<h2>6. Serialización con Jackson 3</h2>
+
+<p>Spring Boot 4 usa Jackson 3 (paquete <code>tools.jackson</code>). El serializador de valores es
+<code>GenericJacksonJsonRedisSerializer</code>. Tres detalles que hay que cuidar:</p>
+
+<table class="tabla">
+  <thead><tr><th>Detalle</th><th>Qué pasa si se ignora</th></tr></thead>
+  <tbody>
+    <tr><td>Los DTOs cacheados necesitan <code>@NoArgsConstructor</code> (más setters de <code>@Data</code>)</td><td>Con solo <code>@Builder</code> el único constructor es el de todos los campos. Escribir en Redis funciona y <strong>leer</strong> falla.</td></tr>
+    <tr><td>El método devuelve <code>new ArrayList&lt;&gt;(...)</code>, no <code>stream().toList()</code></td><td><code>toList()</code> devuelve una lista inmutable interna de Java que Jackson no sabe reconstruir.</td></tr>
+    <tr><td>El serializador guarda el tipo (<code>@class</code>) y se restringe con un validador de paquetes permitidos</td><td>Sin validador, quien pueda escribir en Redis podría hacer que la aplicación instancie clases arbitrarias al leer.</td></tr>
+  </tbody>
+</table>
+
+<pre><code>{
+  "@class": "pe.com.pevisa.repuesto.dto.RepuestoResponse",
+  "id": 7,
+  "codigo": "EMP-TOYOTA-001",
+  "precio": 185.00,
+  ...
+}</code></pre>
+
+<h2>7. Verlo funcionando</h2>
+
+<pre><code># Terminal 1: levantar la app y mirar el log
+mvn spring-boot:run
+
+# Terminal 2
+curl -s http://localhost:8080/api/v1/repuestos/1   # log: CACHE MISS: consultando Postgres...
+curl -s http://localhost:8080/api/v1/repuestos/1   # sin log: salió de Redis
+
+# Qué hay en Redis
+docker exec -it pevisa-redis redis-cli --scan --pattern 'pevisa:*'
+docker exec -it pevisa-redis redis-cli ttl pevisa:repuestos:1      # segundos que le quedan
+docker exec -it pevisa-redis redis-cli get pevisa:repuestos:1      # el JSON
+
+# Invalidación
+curl -s -X PUT http://localhost:8080/api/v1/repuestos/1 -H 'Content-Type: application/json' \
+  -d '{"codigo":"EMP-TOYOTA-001","descripcion":"Empaquetadura Toyota","division":"EMPAQUETADURAS",
+       "marca":"Toyota","precio":199.00,"stock":40}'
+docker exec -it pevisa-redis redis-cli exists pevisa:repuestos:1    # 0: fue borrada
+
+# Cachés configuradas
+curl -s http://localhost:8080/actuator/caches</code></pre>
+
+<div class="aviso">
+  <strong>No uses <code>KEYS *</code> en un Redis compartido.</strong> Bloquea el servidor mientras
+  recorre todas las llaves. <code>--scan</code> recorre por lotes sin bloquearlo.
+</div>
+
+<h2>Qué puede salir mal</h2>
+
+<table class="tabla">
+  <thead><tr><th>Riesgo</th><th>Cómo se manifiesta</th><th>Qué hacemos hoy</th></tr></thead>
+  <tbody>
+    <tr><td>Dato desactualizado</td><td>El precio cambió en Postgres y la API muestra el anterior.</td><td>Evict en cada escritura y TTL en todas las cachés. Una modificación hecha directamente en la BD (script, otro sistema) no invalida nada: se corrige al vencer el TTL.</td></tr>
+    <tr><td>Redis caído</td><td>Con la configuración actual no hay manejo de errores de caché: la excepción llega al Controller y la API responde 500.</td><td>Solo el timeout. Una caché debería degradar a "ir a la BD", no tumbar la API. Eso requiere un <code>CacheErrorHandler</code> y lo trabajamos en SB-13 (resiliencia).</td></tr>
+    <tr><td>Estampida de caché</td><td>Una llave popular vence y 500 peticiones simultáneas consultan Postgres a la vez.</td><td>Nada todavía. <code>@Cacheable(sync = true)</code> reduce el problema dentro de una instancia. Lo retomamos en SB-13.</td></tr>
+    <tr><td>Datos sensibles</td><td>Un valor con datos personales queda en Redis, con otro control de acceso que Postgres.</td><td>Hoy solo se cachea el catálogo y las ventas agregadas. Antes de cachear datos de personas, hay que decidir quién accede a Redis y si va cifrado.</td></tr>
+    <tr><td>Redis sin contraseña</td><td>Cualquiera con acceso a la red lee y escribe la caché.</td><td>Aceptable solo en desarrollo local. En SB-15 se agrega autenticación y red privada.</td></tr>
+  </tbody>
+</table>
+
+<h2>Tests de esta sesión</h2>
+
+<table class="tabla">
+  <thead><tr><th>Test</th><th>Qué prueba</th></tr></thead>
+  <tbody>
+    <tr><td><code>ServiciosCacheTest</code></td><td>Cuántas veces se llega a la BD: hit, llaves distintas por id, errores no cacheados, evict en actualizar, eliminar y crear, llave sin distinguir mayúsculas, y los métodos que no se cachean. Usa un caché en memoria: las anotaciones se comportan igual con cualquier <code>CacheManager</code>.</td></tr>
+    <tr><td><code>RedisSerializationTest</code></td><td>Que cada DTO cacheado hace ida y vuelta por JSON sin perder campos, incluidas fechas y <code>BigDecimal</code>.</td></tr>
+    <tr><td>Los 21 tests de SB-04</td><td>Sin cambios.</td></tr>
+  </tbody>
+</table>
+
+<div class="aviso">
+  <strong>Lo que estos tests no cubren:</strong> la conexión real a Redis, el TTL y el comportamiento de
+  <code>transactionAware()</code>. Eso se prueba con el paso 7 a mano. En SB-11 lo automatizamos
+  con Testcontainers.
+</div>
+
+<h2>Ejercicio</h2>
+
+<div class="caja">
+  <ol>
+    <li>Abrir <code>start/</code> y completar los TODOs 1 al 9.</li>
+    <li><code>docker compose up -d</code> y <code>mvn spring-boot:run</code>.</li>
+    <li>Pedir dos veces <code>GET /api/v1/repuestos/1</code> y confirmar que "CACHE MISS" aparece solo una vez.</li>
+    <li>Con <code>redis-cli</code>, comprobar la llave, su TTL y el JSON guardado.</li>
+    <li>Actualizar el repuesto y verificar que la llave desaparece.</li>
+    <li>Pedir <code>/api/v1/pedidos/repuesto/EMP-TOYOTA-001/resumen</code> dos veces y comparar el tiempo de respuesta.</li>
+    <li><code>mvn test</code> debe pasar sin Docker.</li>
+    <li><strong>Desafío:</strong> quitar <code>@NoArgsConstructor</code> de <code>RepuestoResponse</code>, pedir el mismo repuesto
+        dos veces y leer el error. ¿En qué petición falla, la primera o la segunda? ¿Por qué?</li>
+  </ol>
+</div>
+
+<h2>Qué viene en SB-06</h2>
+
+<div class="caja">
+  <strong>DTOs, MapStruct y OpenAPI.</strong> Reemplazamos los métodos <code>toResponse()</code> y <code>toModel()</code>
+  escritos a mano por MapStruct y documentamos la API con OpenAPI para que el equipo de Angular
+  genere su cliente a partir del contrato.
+</div>
+
+</main>
+</body>
+</html>

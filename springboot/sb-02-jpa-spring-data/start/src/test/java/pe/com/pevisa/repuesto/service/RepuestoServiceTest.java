@@ -7,15 +7,23 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import pe.com.pevisa.repuesto.dto.PageResponse;
+import pe.com.pevisa.repuesto.dto.RepuestoRequest;
 import pe.com.pevisa.repuesto.dto.RepuestoResponse;
+import pe.com.pevisa.repuesto.exception.RepuestoNotFoundException;
 import pe.com.pevisa.repuesto.model.Repuesto;
 import pe.com.pevisa.repuesto.repository.RepuestoRepository;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.when;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 public class RepuestoServiceTest {
@@ -43,12 +51,54 @@ public class RepuestoServiceTest {
     @Test
     @DisplayName("buscarPorId devuelve response cuando existe")
     void buscarPorId_existe() {
-
         when(repositorio.findById(1L)).thenReturn(Optional.of(repuesto));
-
         RepuestoResponse r = servicio.buscarPorId(1L);
-
         assertThat(r.codigo()).isEqualTo("EMP-TOYOTA-001");;
         assertThat(r.estadoStock()).isEqualTo("DISPONIBLE");
     }
+
+    @Test
+    @DisplayName("buscarPorId lanza excepción cuando no existe")
+    void buscarPorId_noExiste() {
+        when(repositorio.findById(99L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> servicio.buscarPorId(99L))
+                .isInstanceOf(RepuestoNotFoundException.class);
+    }
+
+    @Test
+    @DisplayName("crear verifica código duplicado con existsByCodigo")
+    void crear_codigoDuplicado() {
+        when(repositorio.existsByCodigo("EMP-TOYOTA-001")).thenReturn(true);
+
+        RepuestoRequest req = new RepuestoRequest(
+                "EMP-TOYOTA-001", "Empaquetadura Toyota Corolla 1.8",
+                "EMPAQUETADURAS", new BigDecimal("185.00"), 42);
+
+        assertThatThrownBy(() -> servicio.crear(req))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Ya existe un repuesto con el código");
+        verify(repositorio, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("listarPaginado devuelve PageResponse con metadata correcta")
+    void listarPaginado() {
+        Page<Repuesto> page = new PageImpl<>(
+          List.of(repuesto),
+                PageRequest.of(0, 10),
+                25L
+
+        );
+        when(repositorio.findAll(any(PageRequest.class))).thenReturn(page);
+
+        PageResponse<RepuestoResponse> respuesta = servicio.listarPaginado(0, 10, "codigo");
+
+        assertThat(respuesta.getTotalElementos()).isEqualTo(25);
+        assertThat(respuesta.getTotalPaginas()).isEqualTo(3);
+        assertThat(respuesta.getPaginaActual()).isEqualTo(0);
+        assertThat(respuesta.isUltima()).isFalse();
+    }
+
+
+
 }
