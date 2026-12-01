@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SB-06 · DTOs, MapStruct y OpenAPI · PEVISA</title>
+<style>
+  :root { --verde:#16342c; --papel:#f6f3ec; --linea:#ddd4c4; --menta:#e7f3ee; --rojo:#c0392b; --azul:#1a5276; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.5 "Segoe UI",system-ui,sans-serif; background:var(--papel); color:#14211c; }
+  header { background:var(--verde); color:#f7f4ee; padding:1.6rem 7vw; }
+  header h1 { margin:0; font-size:2rem; }
+  header p  { margin:.3rem 0 0; opacity:.8; }
+  main { padding:1rem 7vw 3rem; max-width:1100px; }
+  h2 { margin-top:2rem; color:var(--verde); border-bottom:2px solid var(--linea); padding-bottom:.3rem; }
+  h3 { margin-top:1.4rem; color:#2c5f52; }
+  pre { background:#14211c; color:#f4f1ea; padding:1rem 1.2rem; border-radius:10px; overflow-x:auto; font-size:.91rem; line-height:1.5; }
+  code { font-family:ui-monospace,Menlo,Consolas,monospace; }
+  pre code { color:inherit; }
+  .caja    { background:var(--menta); border-radius:10px; padding:.8rem 1.1rem; margin:.8rem 0; }
+  .aviso   { background:#fef9e7; border-left:4px solid #f1c40f; padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .peligro { background:#fdedec; border-left:4px solid var(--rojo); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .tabla   { width:100%; border-collapse:collapse; background:#fff; margin:.8rem 0; }
+  .tabla th,.tabla td { border:1px solid var(--linea); padding:.5rem .8rem; text-align:left; vertical-align:top; }
+  .tabla th { background:var(--verde); color:#fff; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+  @media(max-width:750px){.grid2{grid-template-columns:1fr;}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>SB-06 · DTOs, MapStruct y OpenAPI</h1>
+  <p>PEVISA Repuestos · Spring Boot 4.1 · Java 25 · Sesión 6 de 15</p>
+</header>
+
+<main>
+
+<h2>Dos problemas, una sesión</h2>
+
+<div class="grid2">
+  <div class="caja">
+    <strong>1. El mapeo a mano.</strong> Cada vez que cambia un DTO hay que acordarse de tocar
+    <code>toResponse()</code>, <code>toModel()</code> y los <code>setX()</code> de <code>actualizar()</code>.
+    En SB-04, agregar la columna <code>marca</code> obligó a editar esos tres sitios. Si se olvida uno,
+    el campo llega vacío y el compilador no avisa.
+  </div>
+  <div class="caja">
+    <strong>2. El contrato que nadie escribió.</strong> El equipo de Angular necesita saber qué campos son
+    obligatorios, qué devuelve cada endpoint y cómo se ve un error. Hoy eso vive en la cabeza de quien
+    escribió el backend y en un README que se desactualiza.
+  </div>
+</div>
+
+<div class="caja">
+  <strong>Qué aprenden hoy:</strong>
+  <ul style="margin:.4rem 0">
+    <li>MapStruct: mapeo generado en compilación, sin reflexión, y que falla el build si falta un campo</li>
+    <li>OpenAPI 3 con springdoc: el contrato se genera desde el código y se publica en <code>/v3/api-docs</code></li>
+    <li>Cómo Bean Validation se convierte en documentación sin escribirla dos veces</li>
+    <li>Una trampa real de springdoc que deja endpoints sin respuesta 200, y cómo detectarla con un test</li>
+    <li>Versionado de la API y un test que protege el contrato que consume Angular</li>
+  </ul>
+</div>
+
+<h2>Parte 1 · MapStruct</h2>
+
+<h3>Cómo funciona</h3>
+
+<p>MapStruct es un <em>procesador de anotaciones</em>: corre durante <code>javac</code>, lee la interfaz que
+escribes y genera una clase Java normal con el código de mapeo. En tiempo de ejecución no hay reflexión ni proxies.</p>
+
+<pre><code>@Mapper(componentModel = "spring")          // la implementación es un bean de Spring
+public interface RepuestoMapper {
+
+    @Mapping(target = "estadoStock", source = "stock", qualifiedByName = "estadoStock")
+    RepuestoResponse toResponse(Repuesto repuesto);
+
+    List&lt;RepuestoResponse&gt; toResponseList(List&lt;Repuesto&gt; repuestos);
+
+    @Mapping(target = "id", ignore = true)          // lo asigna la base de datos
+    @Mapping(target = "createdAt", ignore = true)   // lo asigna @PrePersist
+    @Mapping(target = "updatedAt", ignore = true)
+    Repuesto toEntity(RepuestoRequest request);
+
+    @Mapping(target = "id", ignore = true)
+    @Mapping(target = "createdAt", ignore = true)
+    @Mapping(target = "updatedAt", ignore = true)
+    void actualizarEntidad(RepuestoRequest request, @MappingTarget Repuesto repuesto);
+
+    @Named("estadoStock")
+    default String calcularEstado(Integer stock) { ... }
+}</code></pre>
+
+<p>Después de compilar, abre <code>target/generated-sources/annotations/.../RepuestoMapperImpl.java</code>:
+es código que podrías haber escrito tú, con la diferencia de que no se desactualiza.</p>
+
+<h3>Antes y después en el Service</h3>
+
+<div class="grid2">
+<div>
+<pre><code>// SB-05: cinco setters a mano
+existente.setCodigo(request.getCodigo());
+existente.setDescripcion(request.getDescripcion());
+existente.setDivision(request.getDivision());
+existente.setMarca(request.getMarca());
+existente.setPrecio(request.getPrecio());
+existente.setStock(request.getStock());
+return toResponse(repositorio.save(existente));</code></pre>
+</div>
+<div>
+<pre><code>// SB-06
+mapper.actualizarEntidad(request, existente);
+return mapper.toResponse(repositorio.save(existente));
+
+// y se borran los métodos privados
+// toResponse(), toModel() y calcularEstado()</code></pre>
+</div>
+</div>
+
+<h3>El build falla si falta un campo</h3>
+
+<pre><code>&lt;compilerArgs&gt;
+    &lt;arg&gt;-Amapstruct.unmappedTargetPolicy=ERROR&lt;/arg&gt;
+&lt;/compilerArgs&gt;</code></pre>
+
+<p>Con esto, si agregas un campo a <code>RepuestoResponse</code> y la entidad no lo tiene, la compilación se detiene
+con un error en vez de dejar el campo en <code>null</code>. Por eso <code>toEntity</code> declara <code>ignore = true</code>
+para <code>id</code>, <code>createdAt</code> y <code>updatedAt</code>: obliga a decidir quién asigna cada uno.</p>
+
+<div class="aviso">
+  <strong>Lombok y MapStruct en el mismo proyecto.</strong> Los dos son procesadores de anotaciones y el orden importa:
+  Lombok debe generar getters y builders antes de que MapStruct los lea. En el <code>pom.xml</code> el orden es
+  <code>lombok</code>, <code>lombok-mapstruct-binding</code>, <code>mapstruct-processor</code>. Con otro orden MapStruct
+  ve clases todavía sin getters ni builder y reporta propiedades sin mapear que sí existen en el código fuente.
+</div>
+
+<h3>¿Dónde vive la regla de <code>estadoStock</code>?</h3>
+
+<p>Desde SB-01 estaba en el Service. Hoy pasa al mapper porque es un dato derivado solo para la respuesta.
+La regla es la misma y tiene su propio test con los límites de cada tramo (0, 1, 9, 10, 49, 50).
+Si otro caso de uso necesita la misma regla, el siguiente paso es extraerla a una clase de dominio:
+un mapper debería traducir, no decidir negocio.</p>
+
+<h3>Los DTOs siguen siendo clases con Lombok</h3>
+
+<p>Los <em>records</em> de Java son una buena opción para DTOs y MapStruct los soporta. Aquí se mantienen como
+clases porque <code>RepuestoResponse</code> se guarda en Redis (SB-05) y cambiar el tipo obligaría a revalidar la
+serialización contra un Redis real, que esta sesión no cubre.</p>
+
+<h2>Parte 2 · OpenAPI</h2>
+
+<h3>Dependencia y URLs</h3>
+
+<pre><code>&lt;dependency&gt;
+  &lt;groupId&gt;org.springdoc&lt;/groupId&gt;
+  &lt;artifactId&gt;springdoc-openapi-starter-webmvc-ui&lt;/artifactId&gt;
+  &lt;version&gt;3.2.1&lt;/version&gt;      &lt;!-- la línea 3.x es la de Spring Boot 4 --&gt;
+&lt;/dependency&gt;</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>URL</th><th>Qué es</th></tr></thead>
+  <tbody>
+    <tr><td><code>/v3/api-docs</code></td><td>El contrato en JSON. Es lo que consume el generador de Angular. Springdoc 3 lo emite como OpenAPI 3.1.</td></tr>
+    <tr><td><code>/v3/api-docs.yaml</code></td><td>El mismo contrato en YAML.</td></tr>
+    <tr><td><code>/v3/api-docs/v1</code></td><td>Solo los endpoints de <code>/api/v1/**</code> (el grupo definido en <code>OpenApiConfig</code>).</td></tr>
+    <tr><td><code>/swagger-ui.html</code></td><td>Interfaz para leer y probar la API desde el navegador.</td></tr>
+  </tbody>
+</table>
+
+<h3>Lo que springdoc deduce solo</h3>
+
+<p>Sin escribir ninguna anotación de OpenAPI, springdoc ya publica las rutas, los parámetros y los tipos.
+Y lee Bean Validation: una sola declaración valida la entrada y documenta el contrato.</p>
+
+<table class="tabla">
+  <thead><tr><th>En el código</th><th>En el contrato</th></tr></thead>
+  <tbody>
+    <tr><td><code>@NotBlank</code>, <code>@NotNull</code></td><td>El campo aparece en <code>required</code></td></tr>
+    <tr><td><code>@Size(max = 50)</code></td><td><code>maxLength: 50</code></td></tr>
+    <tr><td><code>@DecimalMin("0.01")</code>, <code>@Min(0)</code></td><td><code>minimum: 0.01</code>, <code>minimum: 0</code></td></tr>
+  </tbody>
+</table>
+
+<p>Lo real que sale para <code>RepuestoRequest</code>:</p>
+
+<pre><code>"required": ["codigo", "descripcion", "division", "marca", "precio", "stock"]
+
+"codigo": { "type": "string", "description": "Código interno PEVISA, único en el catálogo",
+            "example": "EMP-TOYOTA-001", "maxLength": 50, "minLength": 0 }
+"stock":  { "type": "integer", "format": "int32", "description": "Unidades disponibles",
+            "example": 42, "minimum": 0 }</code></pre>
+
+<h3>Lo que hay que escribir</h3>
+
+<pre><code>@Tag(name = "Repuestos", description = "Catálogo de repuestos PEVISA (Postgres, con caché en Redis)")
+public class RepuestoController {
+
+    @Operation(summary = "Obtener un repuesto por id")
+    @ApiResponse(responseCode = "200", description = "El repuesto")
+    @RespuestaNoEncontrado
+    @GetMapping("/{id}")
+    public RepuestoResponse buscarPorId(
+            @Parameter(description = "Id del repuesto", example = "7") @PathVariable Long id) { ... }
+}</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>Anotación</th><th>Para qué</th></tr></thead>
+  <tbody>
+    <tr><td><code>@Tag</code></td><td>Agrupa los endpoints de un controller con un nombre y una descripción.</td></tr>
+    <tr><td><code>@Operation</code></td><td>Resumen y descripción de un endpoint.</td></tr>
+    <tr><td><code>@Parameter</code></td><td>Descripción y ejemplo de un parámetro de ruta o de consulta.</td></tr>
+    <tr><td><code>@Schema</code></td><td>Descripción, ejemplo y valores permitidos de un campo o de un DTO.</td></tr>
+    <tr><td><code>@ApiResponse</code></td><td>Una respuesta posible: código, descripción y cuerpo.</td></tr>
+  </tbody>
+</table>
+
+<div class="aviso">
+  <strong>Documenta solo lo que la API hace hoy.</strong> Según el código actual, un <code>codigo</code> duplicado lanza
+  <code>IllegalArgumentException</code> y una <code>division</code> fuera de la lista permitida rompe el
+  <code>CHECK</code> de la base de datos. Ninguno de los dos tiene handler, así que terminan en 500 y el contrato no
+  promete un 409 ni un 422 que el servidor no devuelve. Prometerlo sería engañar al equipo de Angular.
+  En SB-07 se mapean esos errores y entonces se documentan.
+</div>
+
+<h3>Errores como parte del contrato</h3>
+
+<p>Los errores son <code>application/problem+json</code> (RFC 7807, desde SB-01). Para no copiar el mismo bloque
+<code>@ApiResponse</code> en cada método se crean <em>anotaciones compuestas</em>:</p>
+
+<pre><code>@Target(ElementType.METHOD)
+@Retention(RetentionPolicy.RUNTIME)
+@ApiResponse(responseCode = "404", description = "El recurso no existe",
+        content = @Content(mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetail.class)))
+public @interface RespuestaNoEncontrado { }</code></pre>
+
+<h2>La trampa: endpoints sin respuesta 200</h2>
+
+<div class="peligro">
+  <strong>Esto pasó al construir la sesión.</strong> Al agregar <code>@RespuestaNoEncontrado</code> a
+  <code>GET /repuestos/{id}</code>, el documento publicó <strong>solo el 404</strong>. En cuanto un método
+  declara cualquier <code>@ApiResponse</code>, springdoc deja de generar por su cuenta la respuesta de éxito.
+  Un cliente generado para Angular no tendría tipo de retorno para ese endpoint.
+</div>
+
+<p>Lo que se observó antes de corregirlo (respuestas documentadas por operación):</p>
+
+<pre><code>GET    /api/v1/repuestos/{id}              {'404': problem+json}               ← sin 200
+PUT    /api/v1/repuestos/{id}              {'400': ..., '404': ...}            ← sin 200
+GET    /api/v1/pedidos/{numeroPedido}      {'404': problem+json}               ← sin 200
+GET    /api/v1/repuestos                   {'200': '*/*'}                      ← bien, pero tipo */*</code></pre>
+
+<p>Dos correcciones:</p>
+<ol>
+  <li>Declarar el <code>@ApiResponse(responseCode = "200")</code> explícitamente en los métodos que tienen errores documentados.</li>
+  <li>Configurar <code>springdoc.default-produces-media-type: application/json</code>. Sin esto todas las respuestas
+      de éxito salen como <code>*/*</code> y el generador no sabe que son JSON. Es solo configuración del documento;
+      la API responde igual.</li>
+</ol>
+
+<p><strong>Lo importante es que un test lo detecte</strong>, porque la próxima persona que agregue un endpoint cometerá
+el mismo error. <code>OpenApiContratoTest</code> recorre todas las operaciones del documento:</p>
+
+<pre><code>@Test @DisplayName("Toda operación documenta una respuesta de éxito (2xx)")
+void todaOperacionTieneRespuestaExitosa() { ... }
+
+// Si se quita el 200 de GET /repuestos/{id}, el test falla con:
+//   Expecting empty but was: {"GET /api/v1/repuestos/{id}"="[404]"}</code></pre>
+
+<h2>Versionado</h2>
+
+<pre><code>@Bean
+public GroupedOpenApi apiV1() {
+    return GroupedOpenApi.builder().group("v1").pathsToMatch("/api/v1/**").build();
+}</code></pre>
+
+<p>Hoy solo existe v1. Cuando se publique <code>/api/v2</code> se agrega un segundo grupo y ambos contratos quedan
+disponibles a la vez: los clientes viejos siguen leyendo el de v1 mientras migran. La versión va en la URL
+desde SB-01 precisamente para poder hacer esto sin romper a nadie.</p>
+
+<h2>Verlo funcionando</h2>
+
+<pre><code>docker compose up -d
+mvn spring-boot:run
+
+# El contrato
+curl -s http://localhost:8080/v3/api-docs | head -c 600
+curl -s http://localhost:8080/v3/api-docs/v1 -o openapi-v1.json
+
+# La interfaz: abrir en el navegador
+#   http://localhost:8080/swagger-ui.html
+# Probar un GET con "Try it out", y un POST con el ejemplo ya cargado en el cuerpo.
+
+# Provocar un error y compararlo con lo documentado
+curl -i http://localhost:8080/api/v1/repuestos/99999</code></pre>
+
+<div class="caja">
+  <strong>Para el equipo de Angular:</strong> el cliente de la API se genera a partir de este documento,
+  no se escribe a mano. Guarden <code>openapi-v1.json</code>; en ANG-01 lo usamos para generar los servicios y los tipos TypeScript.
+</div>
+
+<div class="peligro">
+  <strong>Producción.</strong> El contrato y Swagger UI muestran toda la superficie de la API a cualquiera que
+  llegue a la URL. En producción se desactivan con <code>springdoc.api-docs.enabled=false</code> y
+  <code>springdoc.swagger-ui.enabled=false</code>, o se protegen con autenticación (SB-08). Hoy no hay seguridad,
+  así que están abiertos.
+</div>
+
+<h2>Tests de esta sesión</h2>
+
+<table class="tabla">
+  <thead><tr><th>Test</th><th>Qué prueba</th></tr></thead>
+  <tbody>
+    <tr><td><code>RepuestoMapperTest</code> (12)</td><td>Cada campo se copia; <code>estadoStock</code> en los límites de cada tramo; <code>toEntity</code> no toma id ni fechas; <code>actualizarEntidad</code> conserva id y fecha de creación; nulos. Sin Spring ni base de datos.</td></tr>
+    <tr><td><code>OpenApiContratoTest</code> (10)</td><td>Arranca la aplicación completa con H2. Verifica título, versión, todas las rutas, campos <code>required</code> y <code>maxLength</code>, errores <code>problem+json</code>, tipo de retorno del 200, que toda operación tenga un 2xx, que el éxito sea <code>application/json</code>, el grupo v1 y Swagger UI.</td></tr>
+    <tr><td><code>RepuestoServiceTest</code>, <code>PedidoServiceTest</code>, <code>ServiciosCacheTest</code></td><td>Adaptados: usan el mapper real generado (<code>@Spy</code> o <code>@Import</code>), no un mock. Si fuera un mock, el test no comprobaría el mapeo.</td></tr>
+    <tr><td>Los 35 de SB-05</td><td>Siguen pasando.</td></tr>
+  </tbody>
+</table>
+
+<div class="aviso">
+  <strong>Qué no se prueba aquí:</strong> la interfaz de Swagger UI en el navegador y la ejecución contra Postgres y
+  Redis reales. El test del contrato usa H2 y no abre ninguna conexión a Redis.
+</div>
+
+<h2>Ejercicio</h2>
+
+<div class="caja">
+  <ol>
+    <li>Abrir <code>start/</code> y completar los TODOs del 1 al 14.</li>
+    <li>Después de los TODOs 1 al 8, <code>mvn test</code> debe seguir en verde (35 tests). Abrir <code>RepuestoMapperImpl.java</code> generado.</li>
+    <li>En <code>RepuestoResponse</code>, agregar un campo <code>String origen</code> sin tocar el mapper. Compilar y leer el error. ¿Qué habría pasado con el mapeo manual?</li>
+    <li>Completar los TODOs 9 al 14 y abrir <code>/swagger-ui.html</code>.</li>
+    <li>Cuando llegues al TODO 12, abrir <code>/v3/api-docs</code> y buscar <code>GET /api/v1/repuestos/{id}</code>. Encontrar el 200 que falta.</li>
+    <li>Copiar <code>OpenApiContratoTest</code> de <code>solution/</code> y correrlo. Quitar un <code>@ApiResponse(200)</code> y ver qué test se rompe.</li>
+    <li><strong>Desafío:</strong> agregar <code>@Schema(allowableValues = ...)</code> a <code>division</code> con las cinco divisiones.
+        ¿Qué promete ahora el contrato que el servidor todavía no cumple? (Pista: ¿quién rechaza una división inválida?)</li>
+  </ol>
+</div>
+
+<h2>Qué viene en SB-07</h2>
+
+<div class="caja">
+  <strong>Manejo de errores centralizado y validación.</strong> Hoy un código duplicado o una división inválida terminan
+  en 500. En SB-07 el <code>GlobalExceptionHandler</code> crece: errores de negocio con códigos propios, violaciones de
+  constraint de la base de datos y conflictos de concurrencia, y se agregan al contrato OpenAPI.
+</div>
+
+</main>
+</body>
+</html>
