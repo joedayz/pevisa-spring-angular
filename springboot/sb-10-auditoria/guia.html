@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SB-10 · Auditoría y AOP · PEVISA</title>
+<style>
+  :root { --verde:#16342c; --papel:#f6f3ec; --linea:#ddd4c4; --menta:#e7f3ee; --rojo:#c0392b; --azul:#1a5276; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.5 "Segoe UI",system-ui,sans-serif; background:var(--papel); color:#14211c; }
+  header { background:var(--verde); color:#f7f4ee; padding:1.6rem 7vw; }
+  header h1 { margin:0; font-size:2rem; }
+  header p  { margin:.3rem 0 0; opacity:.8; }
+  main { padding:1rem 7vw 3rem; max-width:1100px; }
+  h2 { margin-top:2rem; color:var(--verde); border-bottom:2px solid var(--linea); padding-bottom:.3rem; }
+  h3 { margin-top:1.4rem; color:#2c5f52; }
+  pre { background:#14211c; color:#f4f1ea; padding:1rem 1.2rem; border-radius:10px; overflow-x:auto; font-size:.91rem; line-height:1.5; }
+  code { font-family:ui-monospace,Menlo,Consolas,monospace; }
+  pre code { color:inherit; }
+  .caja    { background:var(--menta); border-radius:10px; padding:.8rem 1.1rem; margin:.8rem 0; }
+  .aviso   { background:#fef9e7; border-left:4px solid #f1c40f; padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .peligro { background:#fdedec; border-left:4px solid var(--rojo); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .real    { background:#eaf2f8; border-left:4px solid var(--azul); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .tabla   { width:100%; border-collapse:collapse; background:#fff; margin:.8rem 0; }
+  .tabla th,.tabla td { border:1px solid var(--linea); padding:.5rem .8rem; text-align:left; vertical-align:top; }
+  .tabla th { background:var(--verde); color:#fff; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>SB-10 · Auditoría y AOP</h1>
+  <p>PEVISA Repuestos · Spring Boot 4.1 · Hibernate Envers 7.4 · Java 25 · Sesión 10 de 15</p>
+</header>
+
+<main>
+
+<h2>El problema</h2>
+
+<p>Un precio cambió de 120 a 135,50. ¿Quién lo cambió? ¿Cuándo? ¿Cuánto valía antes? ¿Alguien intentó cambiarlo
+y no pudo? Hasta SB-09 la API sabe <em>quién</em> hace cada petición, pero no lo guarda en ningún lado.</p>
+
+<p>"Auditoría" son en realidad tres preguntas distintas, y cada una tiene su herramienta:</p>
+
+<table class="tabla">
+  <thead><tr><th>Pregunta</th><th>Herramienta</th><th>Dónde queda</th></tr></thead>
+  <tbody>
+    <tr><td><strong>¿Quién lo creó y quién lo tocó por última vez?</strong></td><td>Spring Data JPA auditing</td><td>Columnas <code>created_by</code>, <code>updated_by</code> de la propia fila</td></tr>
+    <tr><td><strong>¿Qué valores tenía antes, y quién hizo cada cambio?</strong></td><td>Hibernate Envers</td><td>Tablas <code>repuestos_aud</code> y <code>revision_auditoria</code></td></tr>
+    <tr><td><strong>¿Qué se intentó hacer, aunque haya fallado?</strong></td><td>Un aspecto propio (AOP)</td><td>Un registro aparte: el logger <code>pevisa.auditoria</code></td></tr>
+  </tbody>
+</table>
+
+<div class="aviso">
+  <strong>Por qué no basta con una.</strong> Envers solo registra lo que llega a la base: un cambio rechazado por conflicto de
+  versión hace rollback y no deja rastro. El aspecto registra el intento, pero no los valores. Las columnas de autoría responden
+  rápido "quién fue el último" sin leer el historial.
+</div>
+
+<h2>1. Dependencias</h2>
+
+<pre><code>&lt;!-- En Spring Boot 4 se llama así. spring-boot-starter-aop (Boot 3) ya no existe. --&gt;
+&lt;dependency&gt;
+  &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+  &lt;artifactId&gt;spring-boot-starter-aspectj&lt;/artifactId&gt;
+&lt;/dependency&gt;
+&lt;dependency&gt;
+  &lt;groupId&gt;org.hibernate.orm&lt;/groupId&gt;
+  &lt;artifactId&gt;hibernate-envers&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+
+<h2>2. La migración V8</h2>
+
+<pre><code>ALTER TABLE repuestos ADD COLUMN created_by VARCHAR(50);
+ALTER TABLE repuestos ADD COLUMN updated_by VARCHAR(50);
+UPDATE repuestos SET created_by = 'anterior-a-v8', updated_by = 'anterior-a-v8';
+ALTER TABLE repuestos ALTER COLUMN created_by SET NOT NULL;
+ALTER TABLE repuestos ALTER COLUMN updated_by SET NOT NULL;
+
+CREATE TABLE revision_auditoria (id BIGSERIAL PRIMARY KEY, momento TIMESTAMP WITH TIME ZONE NOT NULL, usuario VARCHAR(50) NOT NULL);
+
+CREATE TABLE repuestos_aud (
+    id BIGINT NOT NULL, rev BIGINT NOT NULL, revtype SMALLINT,
+    codigo VARCHAR(50), descripcion VARCHAR(200), division VARCHAR(50), marca VARCHAR(100),
+    precio NUMERIC(12, 2), stock INTEGER,
+    CONSTRAINT repuestos_aud_pk PRIMARY KEY (id, rev),
+    CONSTRAINT repuestos_aud_rev_fk FOREIGN KEY (rev) REFERENCES revision_auditoria (id)
+);</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>Decisión</th><th>Por qué</th></tr></thead>
+  <tbody>
+    <tr><td>Filas existentes con <code>'anterior-a-v8'</code></td><td>No se sabe quién las creó. Marcarlas es honesto; inventar un autor falsearía la auditoría.</td></tr>
+    <tr><td><code>repuestos_aud</code> sin FK hacia <code>repuestos</code></td><td>El historial de un repuesto eliminado debe sobrevivir a su borrado.</td></tr>
+    <tr><td>Las tablas existen en Flyway, no las crea Hibernate</td><td><code>DataSourceConfig</code> usa <code>hbm2ddl.auto=validate</code>: si las tablas de Envers no coinciden con el mapeo, la aplicación no arranca.</td></tr>
+  </tbody>
+</table>
+
+<h2>3. Quién creó, quién modificó: Spring Data JPA</h2>
+
+<pre><code>@Configuration
+@EnableJpaAuditing(auditorAwareRef = "auditor")
+public class AuditoriaConfig {
+    @Bean
+    public AuditorAware&lt;String&gt; auditor() {
+        return () -&gt; Optional.of(UsuarioActual.nombre());   // preferred_username del token, o "sistema"
+    }
+}
+
+@Entity
+@EntityListeners(AuditingEntityListener.class)
+public class Repuesto {
+    @CreatedBy      @Column(updatable = false) private String createdBy;
+    @CreatedDate    @Column(updatable = false) private LocalDateTime createdAt;
+    @LastModifiedBy                            private String updatedBy;
+    @LastModifiedDate                          private LocalDateTime updatedAt;
+}</code></pre>
+
+<p>Reemplaza los <code>@PrePersist</code> y <code>@PreUpdate</code> de SB-02, como se anunció entonces: aquellos sabían
+<em>cuándo</em>; esto sabe también <em>quién</em>.</p>
+
+<div class="real">
+  <strong>Lo que rompió al hacerlo.</strong> Al quitar <code>@PrePersist</code>, los tests con <code>@DataJpaTest</code> fallaron con
+  <code>NULL not allowed for column "CREATED_AT"</code>. La fecha ahora depende de que la auditoría esté activa, y
+  <code>@DataJpaTest</code> no carga <code>AuditoriaConfig</code>. Se agregó <code>@Import(AuditoriaConfig.class)</code> a esos tests.
+  Un cambio que parece cosmético movió una responsabilidad de la entidad a la configuración.
+</div>
+
+<h3><code>UsuarioActual</code>: un solo lugar para "quién"</h3>
+
+<p>Las tres piezas (Spring Data, Envers y el aspecto) usan el mismo método, para que las tres registren exactamente el mismo nombre.
+Sin usuario autenticado (un proceso programado) devuelve <code>"sistema"</code>: un autor vacío no se puede auditar, y
+<code>"anonymousUser"</code> (lo que Spring pone por defecto) confundiría a quien lea el historial.</p>
+
+<h2>4. Qué cambió: Hibernate Envers</h2>
+
+<pre><code>@Entity
+@Audited                                 // cada cambio guarda una versión completa en repuestos_aud
+public class Repuesto {
+    @Version   @NotAudited private Long version;     // cambia siempre; no dice nada de negocio
+    @CreatedBy @NotAudited private String createdBy; // quién y cuándo ya están en la revisión
+    ...
+}
+
+@Entity @Table(name = "revision_auditoria")
+@RevisionEntity(UsuarioRevisionListener.class)
+public class RevisionAuditoria {
+    @Id @GeneratedValue(strategy = IDENTITY) @RevisionNumber private Long id;
+    @RevisionTimestamp private Instant momento;
+    private String usuario;                              // lo llena el listener
+}</code></pre>
+
+<p>Una <strong>revisión</strong> es una transacción que modificó entidades auditadas. Envers escribe en la misma transacción que el
+cambio: si el cambio hace rollback, su registro de auditoría también.</p>
+
+<div class="real">
+  <strong>Otro error que enseñó algo.</strong> La aplicación no arrancó: <code>Schema validation: missing table [REVINFO]</code>.
+  <code>REVINFO</code> es la revisión <em>por defecto</em> de Envers: no había encontrado <code>RevisionAuditoria</code>, porque
+  <code>DataSourceConfig</code> (SB-03) escanea entidades solo en el paquete <code>model</code>, y la entidad estaba en
+  <code>auditoria</code>. Con una configuración JPA propia, cada paquete con entidades hay que declararlo.
+</div>
+
+<h3>El historial</h3>
+
+<p>Envers guarda <em>fotos</em> completas, no diferencias. <code>HistorialService</code> compara cada versión con la anterior y
+devuelve solo los campos que cambiaron. <code>BigDecimal</code> se compara con <code>compareTo</code>: para <code>equals()</code>,
+<code>100.0</code> y <code>100.00</code> son distintos.</p>
+
+<p>Salida real, contra Postgres y con tokens de Keycloak:</p>
+
+<pre><code>GET /api/v1/repuestos/11/historial   (como admin.pevisa)
+
+rev 1 ALTA          ana.almacen   2026-12-02T07:25:24.114Z  codigo: null → SMK-AUD-1, descripcion: null → Junta de culata,
+                                                            division: null → EMPAQUETADURAS, marca: null → Toyota,
+                                                            precio: null → 120.00, stock: null → 30
+rev 2 MODIFICACION  admin.pevisa  2026-12-02T07:25:27.095Z  precio: 120.00 → 135.50, stock: 30 → 25
+rev 3 BAJA          admin.pevisa  2026-12-02T07:25:28.142Z
+
+-- en Postgres
+revision_auditoria: 1|2026-12-02 07:25:24.114+00|ana.almacen
+                    2|2026-12-02 07:25:27.095+00|admin.pevisa
+                    3|2026-12-02 07:25:28.142+00|admin.pevisa
+repuestos_aud:      11|1|0|SMK-AUD-1|120.00|30
+                    11|2|1|SMK-AUD-1|135.50|25
+                    11|3|2|SMK-AUD-1|135.50|25      ← la baja conserva los últimos valores
+repuestos (fila viva): 0</code></pre>
+
+<p>Entre la revisión 2 y la baja, ana.almacen intentó un cambio con una versión vieja y recibió 409. No aparece en el historial: se deshizo.</p>
+
+<table class="tabla">
+  <thead><tr><th>Configuración</th><th>Efecto</th></tr></thead>
+  <tbody>
+    <tr><td><code>store_data_at_delete = true</code></td><td>Sin ella, la fila de baja queda solo con id y revisión: el historial no diría qué se eliminó. Un test lo detecta si se quita.</td></tr>
+    <tr><td>Un PUT sin cambios reales</td><td>No genera revisión: Hibernate no ejecuta un UPDATE si nada cambió.</td></tr>
+    <tr><td>Historial solo para ADMIN (<code>@PuedeVerAuditoria</code>)</td><td>Dice quién cambió cada precio y cuándo: es información sobre el trabajo de las personas. ALMACEN hace los cambios pero no lee el historial.</td></tr>
+  </tbody>
+</table>
+
+<h2>5. Qué se intentó: el aspecto</h2>
+
+<p>Desde SB-02 usamos aspectos sin escribirlos: <code>@Transactional</code>, <code>@Cacheable</code> y <code>@PreAuthorize</code>
+funcionan así. Hoy escribimos uno.</p>
+
+<pre><code>@Auditada(accion = "REPUESTO_ACTUALIZADO")      // solo una marca: el método no cambia
+@Transactional
+public RepuestoResponse actualizar(Long id, RepuestoRequest request) { ... }
+
+@Aspect
+@Component
+@Order(0)
+public class AuditoriaAspect {
+
+    private static final Logger AUDITORIA = LoggerFactory.getLogger("pevisa.auditoria");
+
+    @Around("@annotation(auditada)")
+    public Object registrar(ProceedingJoinPoint pjp, Auditada auditada) throws Throwable {
+        long inicio = System.nanoTime();
+        String usuario = UsuarioActual.nombre();
+        Object id = primerId(pjp.getArgs());
+        try {
+            Object resultado = pjp.proceed();                       // aquí corre el método real (y la transacción)
+            AUDITORIA.info("accion={} usuario={} id={} resultado=OK duracion_ms={}", ...);
+            return resultado;
+        } catch (NegocioException ex) {
+            AUDITORIA.warn("... resultado=RECHAZADO codigo={} ...", ..., ex.getCodigo(), ...);
+            throw ex;
+        } catch (Throwable ex) {
+            AUDITORIA.error("... resultado=ERROR error={} ...", ..., ex.getClass().getSimpleName(), ...);
+            throw ex;
+        }
+    }
+}</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>Término</th><th>En este código</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Aspecto</strong></td><td><code>AuditoriaAspect</code>: una preocupación transversal (auditar) escrita en un solo lugar</td></tr>
+    <tr><td><strong>Punto de corte</strong> (pointcut)</td><td><code>"@annotation(auditada)"</code>: qué métodos se interceptan</td></tr>
+    <tr><td><strong>Consejo</strong> (advice)</td><td><code>@Around</code>: código antes y después de la llamada</td></tr>
+    <tr><td><strong>Punto de unión</strong> (join point)</td><td><code>pjp</code>: la llamada concreta, con sus argumentos</td></tr>
+    <tr><td><strong>Proxy</strong></td><td>La clase que Spring genera alrededor de <code>RepuestoService</code> y que ejecuta los consejos</td></tr>
+  </tbody>
+</table>
+
+<p>Registro real del flujo anterior:</p>
+
+<pre><code>accion=REPUESTO_CREADO      usuario=ana.almacen  id=11 resultado=OK                         duracion_ms=1217
+accion=REPUESTO_ACTUALIZADO usuario=admin.pevisa id=11 resultado=OK                         duracion_ms=195
+accion=REPUESTO_ACTUALIZADO usuario=ana.almacen  id=11 resultado=RECHAZADO codigo=CONFLICTO_VERSION duracion_ms=33
+accion=REPUESTO_ELIMINADO   usuario=admin.pevisa id=11 resultado=OK                         duracion_ms=78</code></pre>
+
+<p>La tercera línea es justo lo que Envers no ve. La primera operación tardó bastante más que las otras; lo más probable es que sea el costo de la primera escritura tras arrancar, pero no se midió.</p>
+
+<h3>Una anotación y no una regla por nombre</h3>
+
+<p>Un punto de corte como <code>execution(* *..*Service.crear*(..))</code> auditaría de más o de menos en silencio cuando alguien
+renombre un método. Con <code>@Auditada</code>, lo auditado es explícito y se ve en el propio método.</p>
+
+<h3>Qué NO entra al registro</h3>
+
+<div class="peligro">
+  <strong>El cuerpo de la petición.</strong> Puede traer datos personales, y un registro de auditoría se conserva y se comparte más
+  que la base de datos. Se guardan acción, usuario, id, resultado y duración. Los valores están en el historial de Envers, que tiene
+  su propio control de acceso. Un test falla si el aspecto escribe los argumentos.
+</div>
+
+<h3>El orden importa, y un error que lo demostró</h3>
+
+<pre><code>Controller → [ proxy: AuditoriaAspect (0) → transacción (LOWEST_PRECEDENCE) → método real ]</code></pre>
+
+<p>El aspecto debe quedar <strong>por fuera</strong> de la transacción. Así, cuando registra "OK", el commit ya ocurrió, y si el
+commit falla la excepción pasa por el aspecto y queda "ERROR". Por dentro, registraría "OK" de un cambio que después se deshace.</p>
+
+<div class="real">
+  <strong>Lo obvio no funcionó.</strong> La primera versión usaba <code>@Order(Ordered.HIGHEST_PRECEDENCE)</code> para que fuera "el más
+  externo". Cada POST respondió 500:
+  <pre style="margin:.5rem 0"><code>java.lang.IllegalStateException: Required to bind 2 arguments, but only bound 1
+(JoinPointMatch was NOT bound in invocation)</code></pre>
+  Spring necesita que su <code>ExposeInvocationInterceptor</code> corra antes que cualquier aspecto. Su orden, leído del código de
+  Spring AOP 7.0.10, es <code>-2147483647</code>, es decir <code>HIGHEST_PRECEDENCE + 1</code>. Con <code>HIGHEST_PRECEDENCE</code>, el aspecto
+  quedaba delante de él. <code>@Order(0)</code> lo deja por fuera de la transacción sin competir con la infraestructura de Spring.
+</div>
+
+<p>Un test lee los <em>advisors</em> del proxy real de <code>RepuestoService</code> y exige que el de auditoría vaya antes que el de
+transacción. Si se cambia a <code>LOWEST_PRECEDENCE</code>, falla.</p>
+
+<div class="aviso">
+  <strong>El límite de siempre:</strong> el aspecto solo intercepta llamadas que pasan por el proxy. Si un método de
+  <code>RepuestoService</code> llama a otro con <code>this.</code>, esa llamada no se audita. Es la misma regla de <code>@Transactional</code> (SB-02) y <code>@Cacheable</code> (SB-05).
+</div>
+
+<h2>Por fin, Postgres real</h2>
+
+<div class="real">
+  Hasta SB-09, todas las migraciones se habían probado solo contra H2. En esta sesión se levantó la pila completa (Postgres, el ERP legado
+  en otro Postgres, Redis y Keycloak) y la aplicación con su perfil normal:
+  <pre style="margin:.5rem 0"><code>Migrating schema "public" to version "1 - crear tabla repuestos"
+...
+Migrating schema "public" to version "8 - auditoria"
+Migrating schema "public" with repeatable migration "vista inventario"
+Successfully applied 9 migrations to schema "public", now at version v8</code></pre>
+  Hibernate validó el esquema, incluidas las tablas de Envers. De paso se comprobaron dos piezas de sesiones anteriores:
+  <ul style="margin:.4rem 0">
+    <li><strong>SB-03:</strong> el ERP legado y su función almacenada devolvieron 30 unidades y 5550,00, lo que anticipaba su guía.</li>
+    <li><strong>SB-05:</strong> el resumen se cacheó en Redis, con un solo <code>CACHE MISS</code> y un TTL de unos 30 minutos.</li>
+  </ul>
+</div>
+
+<h2>Tests de esta sesión</h2>
+
+<table class="tabla">
+  <thead><tr><th>Test</th><th>Qué prueba</th></tr></thead>
+  <tbody>
+    <tr><td><code>AuditoriaIntegracionTest</code> (14)</td><td>Con la aplicación completa (la configuración JPA propia, no la automática de Boot): autor desde el token; createdBy conservado al modificar; filas anteriores a V8; ALTA y MODIFICACION con los campos exactos; PUT sin cambios sin revisión; rechazo sin rastro; BAJA con datos; 404 y lista vacía; historial solo ADMIN; el registro del aspecto en éxito y en rechazo, sin datos, sin lecturas; y el orden en el proxy real.</td></tr>
+    <tr><td><code>UsuarioActualTest</code> (3)</td><td>Sin autenticación y anónimo dan <code>"sistema"</code>; autenticado da su nombre.</td></tr>
+    <tr><td><code>SeguridadAutorizacionTest</code> (74)</td><td>La matriz con el historial: solo ADMIN.</td></tr>
+  </tbody>
+</table>
+
+<p><strong>Los tests se rompieron a propósito:</strong> quitar <code>@Auditada</code> de <code>actualizar</code>, poner el aspecto dentro de la
+transacción, quitar <code>store_data_at_delete</code> y registrar los argumentos. Cada cambio hizo fallar su test.</p>
+
+<div class="aviso">
+  <strong>Por qué <code>@SpringBootTest</code> y no <code>@DataJpaTest</code>.</strong> <code>@DataJpaTest</code> usa la configuración automática
+  de Spring Boot, que escanea entidades en todo el proyecto. La nuestra (<code>DataSourceConfig</code>) solo en los paquetes declarados. Con
+  <code>@DataJpaTest</code>, el error de <code>REVINFO</code> no habría aparecido en los tests, y sí en producción.
+</div>
+
+<h2>Ejercicio</h2>
+
+<div class="caja">
+  <ol>
+    <li><code>start/</code> es el código de SB-09 con siete TODOs. Compila y pasa sus tests.</li>
+    <li>TODOs 1 a 4: dependencias, V8, <code>UsuarioActual</code> y la auditoría de Spring Data. Ejecutar <code>mvn test</code> y leer qué falla al quitar <code>@PrePersist</code>.</li>
+    <li>TODO 5: Envers. Arrancar la aplicación <em>antes</em> de agregar el paquete en <code>setPackagesToScan</code> y leer el error.</li>
+    <li>TODO 6: el historial. Crear un repuesto con ana, modificarlo con admin y pedir el historial.</li>
+    <li>TODO 7: el aspecto. Probar primero con <code>@Order(Ordered.HIGHEST_PRECEDENCE)</code> y hacer un POST.</li>
+    <li>Provocar un conflicto de versión y buscarlo en el historial y en el registro. ¿Dónde aparece?</li>
+    <li>Cambiar un precio con SQL directo en la base (<code>docker exec ... psql</code>) y pedir el historial. ¿Qué falta? ¿Qué mantuvo el trigger de V4?</li>
+    <li><strong>Desafío:</strong> <code>repuestos_aud</code> crece con cada cambio, para siempre. Proponer una política de retención:
+        ¿cuánto tiempo, quién decide y qué pasa con los datos que se eliminan?</li>
+  </ol>
+</div>
+
+<h2>Limitaciones conocidas</h2>
+
+<ul>
+  <li>Los repuestos anteriores a V8 no tienen historial hasta su primer cambio.</li>
+  <li>Un cambio con SQL directo no queda en el historial ni tiene autor: Envers y Spring Data solo ven lo que pasa por Hibernate.</li>
+  <li>El registro del aspecto es una línea de log: su conservación y protección dependen de a dónde se envíe (SB-14).</li>
+  <li><code>repuestos_aud</code> crece sin límite.</li>
+  <li>Los intentos rechazados por permisos (403) no llegan al servicio y no los registra el aspecto: quedan en el log de <code>GlobalExceptionHandler</code>.</li>
+</ul>
+
+<h2>Qué viene en SB-11</h2>
+
+<div class="caja">
+  <strong>Testing.</strong> Esta sesión probó Postgres, Redis y Keycloak reales a mano. En SB-11, Testcontainers levanta esos mismos
+  servicios dentro de los tests, y la comprobación se vuelve automática y repetible.
+</div>
+
+</main>
+</body>
+</html>

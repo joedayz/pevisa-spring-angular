@@ -1,0 +1,133 @@
+server:
+  port: 8080
+  error:
+    # Estos tres valores solo afectan al /error que genera Spring Boot por su cuenta (errores de
+    # filtros o fuera de MVC). Los errores de los controllers los arma GlobalExceptionHandler.
+    # "always" mostraba mensajes de excepción y detalles de binding a cualquiera.
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never
+
+spring:
+  application:
+    name: pevisa-repuestos
+
+  datasource:
+    url: jdbc:postgresql://localhost:5432/pevisa_db
+    username: pevisa
+    password: pevisa123
+    hikari:
+      pool-name: PevisaPrincipalPool
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+
+  jpa:
+    hibernate:
+      # ══════════════════════════════════════════════════════════════
+      # CAMBIO CLAVE respecto a SB-01, SB-02, SB-03:
+      #   Antes: ddl-auto: create-drop  → Hibernate crea/destruye tablas
+      #   Ahora: ddl-auto: validate     → Hibernate SOLO verifica que
+      #          el schema existente coincide con las entidades JPA.
+      #          Si no coincide, lanza SchemaManagementException al arrancar.
+      #
+      # ¿Quién crea el schema ahora? Flyway.
+      # ¿Cuándo lo crea? Antes de que Hibernate lo valide,
+      #          en la fase de inicialización de Spring Boot.
+      # ══════════════════════════════════════════════════════════════
+      ddl-auto: validate
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+
+  # Flyway se configura automáticamente cuando detecta flyway-core en el classpath
+  # y spring.datasource está definido.
+  flyway:
+    enabled: true
+    # Ubicación de las migraciones (por defecto classpath:db/migration)
+    locations: classpath:db/migration
+    # Prefijo de versiones (por defecto V)
+    sql-migration-prefix: V
+    # Separador entre versión y descripción (por defecto __)
+    sql-migration-separator: __
+    # Extensión de los scripts (por defecto .sql)
+    sql-migration-suffixes: .sql
+    # Si la BD tiene objetos que Flyway no conoce, no falla — útil cuando
+    # heredas una BD existente. En proyectos nuevos se puede omitir.
+    baseline-on-migrate: false
+    # En producción: false. En desarrollo puede ser útil.
+    clean-disabled: true
+    # Tabla donde Flyway registra las migraciones ejecutadas
+    table: flyway_schema_history
+
+  # ── Redis (SB-05) ───────────────────────────────────────────────────────
+  # Cliente Lettuce: una sola conexión compartida y segura entre hilos,
+  # no un pool por petición como en JDBC.
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 2s          # si Redis no responde en 2 s, falla en vez de colgar la API
+  cache:
+    type: redis            # el CacheManager lo declaramos nosotros en RedisCacheConfig
+
+  datasource-legado:
+    url: jdbc:postgresql://localhost:5433/pevisa_legado
+    username: legado
+    password: legado123
+    hikari:
+      pool-name: PevisaLegadoPool
+      maximum-pool-size: 5
+      minimum-idle: 1
+      connection-timeout: 30000
+
+# TODO 9: Reemplazar app.seguridad.jwt y app.seguridad.admin-inicial por:
+#   app.seguridad.keycloak.issuer-uri:  ${KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/pevisa}
+#   app.seguridad.keycloak.jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://localhost:8180/realms/pevisa/protocol/openid-connect/certs}
+#   app.seguridad.keycloak.audiencia:   pevisa-api
+# Pregunta: ¿por qué aquí sí se aceptan valores por defecto y con JWT_SECRET no?
+# ── Seguridad (SB-08) ───────────────────────────────────────────────────────
+app:
+  seguridad:
+    jwt:
+      # Sin valor por defecto a propósito: la aplicación no arranca sin JWT_SECRET.
+      # Generar uno:  export JWT_SECRET=$(openssl rand -base64 48)
+      secreto: ${JWT_SECRET:}
+      emisor: pevisa-repuestos
+      expiracion: 30m
+    cors:
+      # Orígenes (páginas web) autorizados a llamar a la API desde un navegador. Lista, nunca "*".
+      origenes-permitidos: ${CORS_ORIGENES:http://localhost:4200}
+    admin-inicial:
+      # Solo se usan si la tabla de usuarios está vacía. Quitar ADMIN_PASSWORD después del primer arranque.
+      usuario: ${ADMIN_USUARIO:}
+      password: ${ADMIN_PASSWORD:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,flyway,caches
+  endpoint:
+    health:
+      # /actuator/health es público (lo usan los balanceadores); los detalles (versión de la BD, estado
+      # de Redis) solo los ve un ADMIN. Con "always" cualquiera los leería.
+      show-details: when-authorized
+      roles: ADMIN
+
+info:
+  app:
+    name: PEVISA Repuestos API
+    version: 8.0.0
+    description: Backend con seguridad JWT
+
+# ── OpenAPI (SB-06) ─────────────────────────────────────────────────────────
+springdoc:
+  # Sin esto las respuestas de éxito salen documentadas como */*, y el cliente
+  # que genera Angular no sabe que es JSON. Solo afecta al documento, no a la API.
+  default-produces-media-type: application/json

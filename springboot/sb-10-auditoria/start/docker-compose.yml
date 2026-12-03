@@ -1,0 +1,73 @@
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: pevisa-postgres
+    environment:
+      POSTGRES_DB: pevisa_db
+      POSTGRES_USER: pevisa
+      POSTGRES_PASSWORD: pevisa123
+    ports:
+      - "5432:5432"
+    volumes:
+      - pevisa_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pevisa -d pevisa_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Caché distribuida (SB-05)
+  redis:
+    image: redis:7-alpine
+    container_name: pevisa-redis
+    # maxmemory + allkeys-lru: si Redis se llena, descarta las llaves menos
+    # usadas en vez de rechazar escrituras. Es lo esperado para una caché.
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Servidor de identidad (SB-09). Modo desarrollo: base interna en el contenedor.
+  # ⚠ start-dev guarda claves y sesiones en una base que se pierde al recrear el contenedor:
+  #   cada vez, Keycloak genera claves nuevas y TODOS los tokens anteriores quedan inválidos (401).
+  #   En producción: "start" con una base persistente (KC_DB=postgres), HTTPS y hostname fijo (SB-15).
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    container_name: pevisa-keycloak
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      # Sin valor por defecto: compose no arranca si falta. export KEYCLOAK_ADMIN_PASSWORD=$(openssl rand -hex 16)
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?defina KEYCLOAK_ADMIN_PASSWORD}
+    ports:
+      - "8180:8080"
+    volumes:
+      # Realm de DESARROLLO con usuarios y contraseñas de prueba. Nunca importarlo en producción.
+      - ./keycloak/pevisa-realm.json:/opt/keycloak/data/import/pevisa-realm.json:ro
+
+  postgres-legado:
+    image: postgres:16-alpine
+    container_name: pevisa-postgres-legado
+    environment:
+      POSTGRES_DB: pevisa_legado
+      POSTGRES_USER: legado
+      POSTGRES_PASSWORD: legado123
+    ports:
+      - "5433:5432"
+    volumes:
+      - pevisa_legado_data:/var/lib/postgresql/data
+      - ./src/main/resources/legado-init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U legado -d pevisa_legado"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pevisa_pgdata:
+  pevisa_legado_data:

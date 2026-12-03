@@ -249,9 +249,13 @@ public RepuestoResponse actualizar(Long id, RepuestoRequest request) { ... }</co
   "@class": "pe.com.pevisa.repuesto.dto.RepuestoResponse",
   "id": 7,
   "codigo": "EMP-TOYOTA-001",
-  "precio": 185.00,
+  "precio": ["java.math.BigDecimal", 185.00],
   ...
 }</code></pre>
+
+<p>Observa <code>precio</code>: como <code>BigDecimal</code> no es un tipo que JSON represente por sí solo, el serializador
+guarda también su clase y escribe un arreglo de dos elementos. Es el efecto de guardar el tipo (<code>@class</code>)
+y se verificó contra un Redis real.</p>
 
 <h2>7. Verlo funcionando</h2>
 

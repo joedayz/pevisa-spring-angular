@@ -1,0 +1,129 @@
+{
+  "realm": "pevisa",
+  "displayName": "PEVISA",
+  "enabled": true,
+  "sslRequired": "external",
+
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "failureFactor": 5,
+  "waitIncrementSeconds": 60,
+  "maxFailureWaitSeconds": 900,
+  "maxDeltaTimeSeconds": 43200,
+
+  "passwordPolicy": "length(12) and notUsername",
+
+  "roles": {
+    "realm": [
+      { "name": "ADMIN",    "description": "Todo, incluida la gestión de cuentas" },
+      { "name": "ALMACEN",  "description": "Lee y modifica el catálogo" },
+      { "name": "VENTAS",   "description": "Lee el catálogo y el historial de pedidos del ERP" },
+      { "name": "CONSULTA", "description": "Solo lee el catálogo" }
+    ]
+  },
+
+  "clients": [
+    {
+      "clientId": "pevisa-api",
+      "name": "PEVISA Repuestos API (resource server)",
+      "description": "Representa a la API. No inicia sesión: existe para que los tokens digan que van dirigidos a ella (aud).",
+      "enabled": true,
+      "publicClient": false,
+      "bearerOnly": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "pevisa-angular",
+      "name": "PEVISA Angular",
+      "description": "Aplicación web. Authorization Code + PKCE; sin secreto porque corre en el navegador.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:4200/*"],
+      "webOrigins": ["http://localhost:4200"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:4200/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "audiencia-pevisa-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "pevisa-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "pevisa-cli-dev",
+      "name": "PEVISA CLI (solo desarrollo)",
+      "description": "SOLO DESARROLLO. Permite obtener un token con usuario y contraseña desde curl (password grant). Nunca en producción.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "audiencia-pevisa-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "pevisa-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "otra-app",
+      "name": "Otra aplicación del realm (para pruebas)",
+      "description": "Emite tokens válidos del mismo realm pero SIN audiencia pevisa-api. La API debe rechazarlos.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true
+    }
+  ],
+
+  "users": [
+    {
+      "username": "admin.pevisa", "enabled": true, "emailVerified": true,
+      "firstName": "Admin", "lastName": "PEVISA", "email": "admin@pevisa.local",
+      "credentials": [{ "type": "password", "value": "admin-clave-dev-1", "temporary": false }],
+      "realmRoles": ["ADMIN"]
+    },
+    {
+      "username": "ana.almacen", "enabled": true, "emailVerified": true,
+      "firstName": "Ana", "lastName": "Quispe", "email": "ana@pevisa.local",
+      "credentials": [{ "type": "password", "value": "ana-clave-dev-123", "temporary": false }],
+      "realmRoles": ["ALMACEN"]
+    },
+    {
+      "username": "luis.ventas", "enabled": true, "emailVerified": true,
+      "firstName": "Luis", "lastName": "Rojas", "email": "luis@pevisa.local",
+      "credentials": [{ "type": "password", "value": "luis-clave-dev-12", "temporary": false }],
+      "realmRoles": ["VENTAS"]
+    },
+    {
+      "username": "rosa.consulta", "enabled": true, "emailVerified": true,
+      "firstName": "Rosa", "lastName": "Huamán", "email": "rosa@pevisa.local",
+      "credentials": [{ "type": "password", "value": "rosa-clave-dev-12", "temporary": false }],
+      "realmRoles": ["CONSULTA"]
+    }
+  ]
+}

@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SB-07 · Manejo de errores y validación · PEVISA</title>
+<style>
+  :root { --verde:#16342c; --papel:#f6f3ec; --linea:#ddd4c4; --menta:#e7f3ee; --rojo:#c0392b; --azul:#1a5276; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.5 "Segoe UI",system-ui,sans-serif; background:var(--papel); color:#14211c; }
+  header { background:var(--verde); color:#f7f4ee; padding:1.6rem 7vw; }
+  header h1 { margin:0; font-size:2rem; }
+  header p  { margin:.3rem 0 0; opacity:.8; }
+  main { padding:1rem 7vw 3rem; max-width:1100px; }
+  h2 { margin-top:2rem; color:var(--verde); border-bottom:2px solid var(--linea); padding-bottom:.3rem; }
+  h3 { margin-top:1.4rem; color:#2c5f52; }
+  pre { background:#14211c; color:#f4f1ea; padding:1rem 1.2rem; border-radius:10px; overflow-x:auto; font-size:.91rem; line-height:1.5; }
+  code { font-family:ui-monospace,Menlo,Consolas,monospace; }
+  pre code { color:inherit; }
+  .caja    { background:var(--menta); border-radius:10px; padding:.8rem 1.1rem; margin:.8rem 0; }
+  .aviso   { background:#fef9e7; border-left:4px solid #f1c40f; padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .peligro { background:#fdedec; border-left:4px solid var(--rojo); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .real    { background:#eaf2f8; border-left:4px solid var(--azul); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .tabla   { width:100%; border-collapse:collapse; background:#fff; margin:.8rem 0; }
+  .tabla th,.tabla td { border:1px solid var(--linea); padding:.5rem .8rem; text-align:left; vertical-align:top; }
+  .tabla th { background:var(--verde); color:#fff; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+  @media(max-width:750px){.grid2{grid-template-columns:1fr;}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>SB-07 · Manejo de errores y validación</h1>
+  <p>PEVISA Repuestos · Spring Boot 4.1 · Java 25 · Sesión 7 de 15</p>
+</header>
+
+<main>
+
+<h2>El problema</h2>
+
+<p>Hasta SB-06, según el código, un <code>codigo</code> duplicado lanzaba <code>IllegalArgumentException</code>
+y una <code>division</code> inventada rompía el <code>CHECK</code> de la base de datos. Ninguna de las dos tenía
+handler, así que terminaban en 500. Un 500 le dice a Angular "el servidor falló", cuando en realidad
+el usuario escribió un código que ya existe y puede corregirlo.</p>
+
+<div class="caja">
+  <strong>Qué aprenden hoy:</strong>
+  <ul style="margin:.4rem 0">
+    <li>Errores de negocio frente a errores técnicos, y por qué se tratan distinto</li>
+    <li>Un catálogo de códigos de error estables, más útil para el cliente que el status HTTP</li>
+    <li><code>@RestControllerAdvice</code> sobre <code>ResponseEntityExceptionHandler</code>: un solo lugar para todos los errores</li>
+    <li>Bean Validation: lista completa de campos inválidos y una restricción propia (<code>@DivisionValida</code>)</li>
+    <li>Constraints de la base de datos traducidas a errores de negocio, sin filtrar SQL</li>
+    <li>Bloqueo optimista (<code>@Version</code>): evitar que dos personas se pisen los cambios</li>
+    <li>El <code>errorId</code>: cómo dar soporte sin mostrar el stack trace al usuario</li>
+  </ul>
+</div>
+
+<h2>Dos clases de error</h2>
+
+<table class="tabla">
+  <thead><tr><th></th><th>Negocio</th><th>Técnico</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Ejemplos</strong></td><td>No existe, código duplicado, alguien modificó el repuesto</td><td><code>NullPointerException</code>, base de datos caída, tabla inexistente</td></tr>
+    <tr><td><strong>Status</strong></td><td>4xx</td><td>5xx</td></tr>
+    <tr><td><strong>Mensaje al cliente</strong></td><td>El real: es seguro y le sirve</td><td>Genérico + <code>errorId</code></td></tr>
+    <tr><td><strong>Log</strong></td><td>WARN, sin stack trace</td><td>ERROR, con stack trace</td></tr>
+    <tr><td><strong>Quién lo corrige</strong></td><td>Quien llamó a la API</td><td>El equipo de desarrollo</td></tr>
+  </tbody>
+</table>
+
+<p>En código: <code>NegocioException</code> es la base de los errores de negocio
+(<code>RepuestoNotFoundException</code>, <code>CodigoDuplicadoException</code>, <code>ConflictoVersionException</code>…).
+Todo lo demás que escape de un controller es, por definición, un error técnico.</p>
+
+<h2>El código de error: lo que Angular debe leer</h2>
+
+<p>Un 409 puede significar "ese código ya existe" o "otra persona modificó el repuesto". El formulario debe
+reaccionar distinto: marcar el campo código en el primer caso, recargar los datos en el segundo.
+El status no alcanza para distinguirlos, y leer el texto del mensaje es frágil porque cambia con cada corrección de redacción.</p>
+
+<pre><code>public enum CodigoError {
+    REPUESTO_NO_ENCONTRADO(NOT_FOUND, "Repuesto no encontrado", "repuesto-no-encontrado"),
+    CODIGO_DUPLICADO(CONFLICT, "Código duplicado", "codigo-duplicado"),
+    CONFLICTO_VERSION(CONFLICT, "El recurso fue modificado por otra persona", "conflicto-version"),
+    VALIDACION_FALLIDA(BAD_REQUEST, "Error de validación", "validacion"),
+    ERROR_INTERNO(INTERNAL_SERVER_ERROR, "Error interno", "error-interno"),
+    ...
+}</code></pre>
+
+<div class="aviso">
+  <strong>Regla:</strong> el <code>codigo</code> es el contrato estable; el <code>detail</code> es para personas.
+  Angular decide con <code>codigo</code> y muestra <code>detail</code>. El enum se publica en OpenAPI,
+  así que el cliente generado lo recibe como un tipo con valores conocidos.
+</div>
+
+<h2>Cómo se ve cada error</h2>
+
+<p>Todas las respuestas son <code>application/problem+json</code> (RFC 7807) e incluyen <code>codigo</code>.
+El 404, el 409, el 500 y la secuencia de concurrencia de más abajo son capturas del servidor en ejecución.
+En el 400, la lista de campos es la que devolvió el servidor; los mensajes de <code>precio</code> y <code>stock</code> se
+muestran ya corregidos al español (ver el recuadro siguiente).</p>
+
+<div class="grid2">
+<div>
+<h3>404 · negocio</h3>
+<pre><code>{
+  "detail": "No se encontró el repuesto con id: 99999",
+  "instance": "/api/v1/repuestos/99999",
+  "status": 404,
+  "title": "Repuesto no encontrado",
+  "type": "https://pevisa.com.pe/errores/repuesto-no-encontrado",
+  "codigo": "REPUESTO_NO_ENCONTRADO"
+}</code></pre>
+</div>
+<div>
+<h3>400 · validación (todos los campos)</h3>
+<pre><code>{
+  "status": 400,
+  "title": "Error de validación",
+  "codigo": "VALIDACION_FALLIDA",
+  "detail": "La solicitud tiene 4 valor(es) inválido(s)...",
+  "errores": [
+    {"campo": "codigo",   "mensaje": "El código es obligatorio"},
+    {"campo": "precio",   "mensaje": "El precio debe ser mayor a cero"},
+    {"campo": "division", "mensaje": "debe ser una de: EMPAQUETADURAS,
+                                      BOSCH, BATERIAS, DENSO, CONTINENTAL"},
+    {"campo": "stock",    "mensaje": "El stock no puede ser negativo"}
+  ]
+}</code></pre>
+</div>
+</div>
+
+<div class="real">
+  <strong>Un hallazgo de la prueba real.</strong> La primera vez que se probó contra el servidor, los mensajes de
+  <code>precio</code> y <code>stock</code> salían en inglés (<code>must be greater than or equal to 0.01</code>).
+  En SB-04 se habían quitado los <code>message=</code> de esas anotaciones y quedó el texto por defecto de Hibernate Validator.
+  Los tests con <code>MockMvc</code> no lo vieron porque no comprobaban el texto. Ahora hay una aserción que lo exige.
+</div>
+
+<h2>El handler</h2>
+
+<pre><code>@Slf4j
+@RestControllerAdvice
+public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+
+    @ExceptionHandler(NegocioException.class)
+    public ProblemDetail manejarNegocio(NegocioException ex, HttpServletRequest request) {
+        log.warn("{} {} -&gt; {} ({})", request.getMethod(), request.getRequestURI(),
+                 ex.getCodigo().status().value(), ex.getCodigo());   // WARN, sin stack trace
+        return problema(ex.getCodigo(), ex.getMessage());
+    }
+
+    @ExceptionHandler(Exception.class)                                // la red de seguridad
+    public ProblemDetail manejarInesperado(Exception ex, HttpServletRequest request) {
+        String errorId = UUID.randomUUID().toString();
+        log.error("Error no controlado errorId={} {} {}", errorId, request.getMethod(), request.getRequestURI(), ex);
+        ProblemDetail pd = problema(CodigoError.ERROR_INTERNO, "Ocurrió un error inesperado. ...");
+        pd.setProperty("errorId", errorId);
+        return pd;
+    }
+    ...
+}</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>Qué llega</th><th>Respuesta</th><th>Log</th></tr></thead>
+  <tbody>
+    <tr><td><code>NegocioException</code></td><td>Status y <code>codigo</code> de la excepción</td><td>WARN</td></tr>
+    <tr><td>Cuerpo inválido (<code>@Valid</code>)</td><td>400 <code>VALIDACION_FALLIDA</code> + lista <code>errores</code></td><td>WARN</td></tr>
+    <tr><td>Parámetros inválidos (<code>@Min</code>, <code>@Pattern</code>…)</td><td>400 <code>VALIDACION_FALLIDA</code> + lista <code>errores</code></td><td>WARN</td></tr>
+    <tr><td>JSON mal formado o tipo incorrecto</td><td>400 <code>SOLICITUD_ILEGIBLE</code>, sin el texto del parser</td><td>WARN</td></tr>
+    <tr><td><code>/repuestos/abc</code> (id no numérico)</td><td>400 <code>PARAMETRO_INVALIDO</code>, sin repetir el valor en <code>detail</code></td><td>—</td></tr>
+    <tr><td>Ruta inexistente, método no permitido, tipo no soportado</td><td>404 / 405 / 415 con su <code>codigo</code></td><td>—</td></tr>
+    <tr><td>Constraint de la BD violada</td><td>409 <code>CODIGO_DUPLICADO</code> o <code>CONFLICTO_DATOS</code></td><td>WARN</td></tr>
+    <tr><td>Bloqueo optimista</td><td>409 <code>CONFLICTO_VERSION</code></td><td>WARN</td></tr>
+    <tr><td>Cualquier otra excepción</td><td>500 <code>ERROR_INTERNO</code> + <code>errorId</code>, mensaje genérico</td><td>ERROR + stack trace</td></tr>
+  </tbody>
+</table>
+
+<h3>Por qué se extiende <code>ResponseEntityExceptionHandler</code></h3>
+
+<p>Esa clase de Spring ya traduce a <code>ProblemDetail</code> las excepciones de MVC (ruta inexistente, método no permitido,
+parámetro ausente, tipo de contenido no soportado). Heredarla evita reescribirlas. El costo: esos errores nacen con el
+formato de Spring, sin <code>codigo</code> y con el título en inglés. Por eso se sobrescribe <code>handleExceptionInternal</code>.</p>
+
+<div class="peligro">
+  <strong>Un error de implementación que valió la pena.</strong> La primera versión agregaba el <code>codigo</code>
+  <em>antes</em> de llamar a <code>super</code>. Los tests lo delataron: 405, 415 y ruta inexistente salían sin código.
+  En esos casos el parámetro <code>body</code> llega <code>null</code> y es <code>super</code> quien construye el
+  <code>ProblemDetail</code> a partir de la excepción. La corrección es llamar a <code>super</code> primero y enriquecer
+  el resultado.
+</div>
+
+<h2>Validación</h2>
+
+<h3>Todos los campos a la vez</h3>
+
+<p>Un formulario con tres campos mal no debe obligar al usuario a corregirlos de a uno. El handler recorre
+<code>getBindingResult()</code> y devuelve la lista completa en <code>errores</code>, con el nombre del campo para que
+Angular marque cada control.</p>
+
+<h3>Una restricción propia: <code>@DivisionValida</code></h3>
+
+<p>Se usa igual que <code>@NotBlank</code> o <code>@Size</code>:</p>
+
+<pre><code>@NotBlank(message = "La división es obligatoria")
+@DivisionValida
+private String division;
+
+public class DivisionValidaValidator implements ConstraintValidator&lt;DivisionValida, String&gt; {
+    public boolean isValid(String valor, ConstraintValidatorContext ctx) {
+        if (valor == null || valor.isBlank()) return true;   // de eso se encarga @NotBlank
+        if (Division.esValida(valor)) return true;
+        ctx.disableDefaultConstraintViolation();
+        ctx.buildConstraintViolationWithTemplate("debe ser una de: " + PERMITIDAS).addConstraintViolation();
+        return false;
+    }
+}</code></pre>
+
+<p>Que el validador acepte vacío y <code>null</code> no es un descuido: si no, un campo en blanco produciría
+dos mensajes (<code>@NotBlank</code> y <code>@DivisionValida</code>). Hay un test para eso.</p>
+
+<div class="aviso">
+  <strong>La lista de divisiones existe en tres sitios:</strong> el enum <code>Division</code>, el <code>CHECK</code> de V4 y la
+  tabla <code>divisiones</code> de V3. Se gana un 400 claro en lugar de un error de base de datos; se asume el riesgo de que
+  alguien agregue una división en un sitio y olvide los otros. La alternativa sin duplicar es una clave foránea hacia
+  la tabla (un cambio de esquema para otra sesión). Un test impide que el contrato OpenAPI se desalinee del enum.
+</div>
+
+<h3>Parámetros de consulta</h3>
+
+<pre><code>@RequestParam(defaultValue = "10") @Min(1) @Max(100) int tamano,
+@RequestParam(defaultValue = "codigo")
+@Pattern(regexp = "codigo|descripcion|division|marca|precio|stock|createdAt|updatedAt") String ordenarPor</code></pre>
+
+<p>No se agrega <code>@Validated</code> a la clase: desde Spring 6.1 el framework valida los parámetros del
+controller por sí solo y lanza <code>HandlerMethodValidationException</code>.
+Sin el <code>@Max(100)</code>, <code>?tamano=1000000</code> es una forma barata de pedir toda la tabla.
+Sin el <code>@Pattern</code>, un <code>ordenarPor</code> inventado llega a <code>Sort.by()</code> y revienta dentro de Spring Data.</p>
+
+<h2>La base de datos como última defensa</h2>
+
+<p>El service ya verifica <code>existsByCodigo()</code> y da un mensaje claro. Pero dos POST simultáneos pueden pasar ese
+chequeo a la vez, y el segundo choca con el <code>UNIQUE</code>. El pre-chequeo es cortesía; <strong>la constraint es la garantía</strong>.
+El handler traduce esa violación a un 409 en lugar de dejar pasar el mensaje del driver.</p>
+
+<pre><code>// ConstraintBd: extrae el nombre de la constraint violada
+org.hibernate.exception.ConstraintViolationException#getConstraintName()  →  "repuestos_codigo_uq"
+// codigoPara(): contiene "repuestos_codigo_uq"  →  CODIGO_DUPLICADO ;  cualquier otra  →  CONFLICTO_DATOS</code></pre>
+
+<p>Esto funciona gracias a SB-04: en <code>V1</code> las constraints tienen nombre explícito. Con nombres autogenerados habría
+que adivinar por el texto del error.</p>
+
+<div class="aviso">
+  <strong>Qué está verificado y qué no.</strong> La extracción del nombre se probó contra H2 (test de repositorio con un INSERT duplicado real).
+  H2 antepone esquema y sufijos al nombre, por eso se usa <code>contains</code> y no <code>equals</code>.
+  Con Postgres el nombre debería llegar exacto, pero no se probó contra un Postgres real en esta sesión.
+</div>
+
+<h2>Bloqueo optimista: que nadie pise el trabajo de otro</h2>
+
+<h3>El problema (actualización perdida)</h3>
+
+<p>Ana y Luis abren el mismo repuesto. Ana cambia el precio y guarda. Luis cambia el stock y guarda: su formulario todavía
+traía el precio viejo, así que el cambio de Ana desaparece sin ningún error.</p>
+
+<h3>La solución</h3>
+
+<ol>
+  <li><strong>V5</strong> agrega la columna <code>version BIGINT NOT NULL DEFAULT 0</code> (las filas existentes quedan en 0).</li>
+  <li>La entidad la mapea con <code>@Version</code>. Hibernate agrega <code>AND version = ?</code> a cada UPDATE y suma 1 al guardar.</li>
+  <li>La respuesta incluye <code>version</code>. El cliente la envía de vuelta en el PUT.</li>
+  <li>El service compara la versión enviada con la vigente y, si no coinciden, lanza <code>ConflictoVersionException</code> (409).</li>
+</ol>
+
+<pre><code>if (request.getVersion() != null &amp;&amp; !request.getVersion().equals(existente.getVersion())) {
+    throw new ConflictoVersionException(id, request.getVersion(), existente.getVersion());
+}
+mapper.actualizarEntidad(request, existente);
+return mapper.toResponse(repositorio.saveAndFlush(existente));   // saveAndFlush, no save</code></pre>
+
+<div class="peligro">
+  <strong><code>saveAndFlush</code> y no <code>save</code>.</strong> Con <code>save()</code> el UPDATE se ejecuta al hacer commit,
+  después de armar la respuesta. La respuesta devolvería la versión anterior y el siguiente PUT del cliente sería rechazado
+  con 409 sin motivo. Con <code>saveAndFlush()</code> el UPDATE ocurre dentro del método: la versión ya viene incrementada y,
+  además, un código duplicado se detecta ahí mismo.
+</div>
+
+<h3>Lo que pasó al probarlo contra el servidor</h3>
+
+<pre><code>PUT /repuestos/6  {... "precio": 20.0, "version": 0}   → 200, "version": 1     ← Ana guarda primero
+PUT /repuestos/6  {... "precio": 99.0, "version": 0}   → 409 CONFLICTO_VERSION   ← Luis, con su versión vieja
+   "detail": "El repuesto 6 fue modificado por otra persona (versión enviada: 0, versión actual: 1).
+              Vuelva a cargarlo y repita el cambio."
+PUT /repuestos/6  {... "precio": 99.0, "version": 1}   → 200, "version": 2     ← Luis recarga y repite
+PUT /repuestos/6  {"codigo": "EMP-TOYOTA-001", ...}    → 409 CODIGO_DUPLICADO   ← UNIQUE real de la BD</code></pre>
+
+<div class="aviso">
+  <strong>La versión en el request es opcional.</strong> Si se omite, el PUT no verifica y gana el último en guardar. Se dejó así
+  para no romper a los clientes existentes. Hacerla obligatoria es una decisión de contrato: se evalúa cuando Angular ya la envíe.
+  La anotación <code>@Version</code> sigue protegiendo el caso de dos PUT simultáneos dentro del servidor.
+</div>
+
+<h2>El error técnico y el <code>errorId</code></h2>
+
+<p>La red de seguridad devuelve un mensaje genérico y un identificador. El detalle y el stack trace quedan solo en el log,
+con el mismo identificador. Salida real al consultar <code>/pedidos</code> (la tabla no existe en la base de pruebas):</p>
+
+<pre><code>HTTP 500  application/problem+json
+{
+  "detail": "Ocurrió un error inesperado. Si continúa, informe el errorId al equipo de soporte.",
+  "instance": "/api/v1/pedidos", "status": 500, "title": "Error interno",
+  "codigo": "ERROR_INTERNO",
+  "errorId": "b7092d34-b471-46f5-9ed0-d88b3a711ef6"
+}
+
+# en el log del servidor, con el mismo identificador y la causa real:
+ERROR ... GlobalExceptionHandler : Error no controlado errorId=b7092d34-b471-46f5-9ed0-d88b3a711ef6 GET /api/v1/pedidos
+org.springframework.jdbc.BadSqlGrammarException: PreparedStatementCallback; bad SQL grammar [SELECT * FROM pedidos ...]</code></pre>
+
+<p>El cliente nunca ve el SQL, el nombre de la tabla ni la clase de la excepción. Soporte pide el <code>errorId</code> y
+encuentra la causa exacta en una búsqueda. Un test envía una excepción con una cadena de conexión y una contraseña en el
+mensaje y verifica que ninguna aparezca en la respuesta.</p>
+
+<h3>El <code>/error</code> de Spring Boot</h3>
+
+<pre><code>server:
+  error:
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never</code></pre>
+
+<p>Estos valores solo afectan al <code>/error</code> que Spring Boot genera por su cuenta (errores fuera de los controllers,
+como los de filtros). Los errores de los controllers los arma el handler. Con <code>always</code> (el valor de SB-01 a SB-06)
+cualquiera podía leer mensajes de excepción en ese camino.</p>
+
+<h2>OpenAPI: los errores forman parte del contrato</h2>
+
+<ul>
+  <li><strong>Esquema <code>Problema</code>.</strong> <code>ProblemDetail</code>, visto por springdoc, solo tiene un mapa genérico
+      de propiedades: Angular no sabría que existen <code>codigo</code> ni <code>errores</code>. <code>ProblemaApi</code> es un
+      <em>record</em> solo para documentar; un test comprueba que sus campos coinciden con el JSON real.</li>
+  <li><strong>El 409</strong> se documenta en POST y PUT con la anotación compuesta <code>@RespuestaConflicto</code>.</li>
+  <li><strong>El 400</strong> se documenta también en <code>/paginado</code>, <code>/stock-bajo</code> y <code>/buscar</code>.</li>
+  <li><strong>La trampa de SB-06 sigue activa:</strong> cada método con un <code>@ApiResponse</code> de error necesita su 200 explícito.
+      El test que revisa que toda operación tenga un 2xx es la red de seguridad.</li>
+  <li><strong><code>allowableValues</code> de <code>division</code></strong> ya es honesto: el servidor valida esa lista.
+      En SB-06 prometía algo que nadie rechazaba (el desafío de esa sesión).</li>
+</ul>
+
+<h2>Verlo funcionando</h2>
+
+<pre><code>docker compose up -d
+mvn spring-boot:run
+
+# Negocio
+curl -i http://localhost:8080/api/v1/repuestos/99999                       # 404 REPUESTO_NO_ENCONTRADO
+curl -i -X POST http://localhost:8080/api/v1/repuestos -H 'Content-Type: application/json' \
+     -d '{"codigo":"","descripcion":"x","division":"ZZZ","marca":"m","precio":-1,"stock":-3}'   # 400, 4 errores
+
+# Parámetros y protocolo
+curl -i "http://localhost:8080/api/v1/repuestos/paginado?tamano=0&amp;ordenarPor=secreto"          # 400
+curl -i http://localhost:8080/api/v1/repuestos/abc                                              # 400 PARAMETRO_INVALIDO
+curl -i -X PATCH http://localhost:8080/api/v1/repuestos/1                                       # 405
+
+# Concurrencia: leer, guardar con la versión leída, repetir con la misma versión
+curl -s http://localhost:8080/api/v1/repuestos/1        # anota "version"
+# PUT con esa version → 200 (version+1); el mismo PUT otra vez → 409 CONFLICTO_VERSION</code></pre>
+
+<h2>Tests de esta sesión</h2>
+
+<table class="tabla">
+  <thead><tr><th>Test</th><th>Qué prueba</th></tr></thead>
+  <tbody>
+    <tr><td><code>GlobalExceptionHandlerTest</code> (23)</td><td>Cada tipo de error por HTTP: status, <code>problem+json</code>, <code>codigo</code>, lista de <code>errores</code>, mensajes en español, y lo que <em>no</em> debe aparecer (SQL, clases de Jackson, contraseñas, el valor recibido). Un test recorre varias rutas y exige que <em>toda</em> respuesta de error traiga <code>codigo</code>, <code>title</code> y <code>type</code>.</td></tr>
+    <tr><td><code>DivisionValidaTest</code> (14)</td><td>Cada división válida, los valores rechazados (incluidas minúsculas), mensaje con la lista del enum, y que vacío/null den un solo mensaje.</td></tr>
+    <tr><td><code>RepuestoConcurrenciaYConstraintsTest</code> (5)</td><td>Con Hibernate y H2 reales: V5 deja la versión en 0, cada UPDATE la incrementa, una actualización con versión vieja es rechazada <em>sin perder</em> el cambio anterior, y las constraints violadas se reconocen por nombre.</td></tr>
+    <tr><td><code>OpenApiContratoTest</code> (17)</td><td>Se agregan: 409 y 400 documentados, esquema <code>Problema</code>, <code>codigo</code> como enum, que todo error use ese esquema y que las divisiones del contrato coincidan con el enum.</td></tr>
+    <tr><td><code>RepuestoServiceTest</code> (8)</td><td>Duplicado, versión desactualizada (sin modificar la entidad), versión vigente con <code>saveAndFlush</code>, sin versión, id inexistente.</td></tr>
+  </tbody>
+</table>
+
+<div class="aviso">
+  <strong>Lo que no se cubre:</strong> la extracción del nombre de constraint con Postgres real, dos hilos escribiendo en el mismo
+  instante (el test simula la secuencia, no la carrera real; eso es SB-13) y la traducción de mensajes según <code>Accept-Language</code>
+  (todo está en español).
+</div>
+
+<h2>Ejercicio</h2>
+
+<div class="caja">
+  <ol>
+    <li>Abrir <code>start/</code> y completar los TODOs del 1 al 17.</li>
+    <li>Después del TODO 4, hacer que <code>RepuestoService.crear()</code> lance <code>CodigoDuplicadoException</code> y verificar con <code>curl</code>.</li>
+    <li>TODO 10: escribir el handler por partes y, después de cada parte, repetir el <code>curl</code> correspondiente.</li>
+    <li>En el inciso (i) del TODO 10, poner primero el <code>codigo</code> <em>antes</em> de <code>super</code>. Provocar un 405 y ver qué falta. Corregirlo.</li>
+    <li>TODO 14(c): enviar <code>precio -1</code> <em>antes</em> de agregar los <code>message=</code> y leer el idioma del mensaje.</li>
+    <li>Copiar los tests de <code>solution/</code> (<code>GlobalExceptionHandlerTest</code>, <code>DivisionValidaTest</code>, <code>RepuestoConcurrenciaYConstraintsTest</code>) y hacerlos pasar.</li>
+    <li>Con dos terminales: leer el mismo repuesto, hacer un PUT desde cada una con la misma versión y observar el segundo.</li>
+    <li><strong>Desafío:</strong> la versión es opcional en el PUT. ¿Qué escenario real perdería datos si Angular no la envía?
+        ¿Qué cambios en el contrato y en el cliente harían falta para volverla obligatoria?</li>
+  </ol>
+</div>
+
+<h2>Limitaciones conocidas</h2>
+
+<ul>
+  <li>La <code>instance</code> de cada error repite la ruta pedida (es lo que define RFC 7807). Es JSON, no se interpreta como HTML.</li>
+  <li>El 500 no se documenta en cada operación del contrato: es transversal y todos los endpoints pueden producirlo.</li>
+  <li>Los mensajes en inglés de <code>@DecimalMin</code> y <code>@Min</code> siguen en los DTOs de SB-04 a SB-06; solo se corrigieron en SB-07.</li>
+  <li>Swagger UI y <code>/v3/api-docs</code> siguen abiertos (SB-08).</li>
+</ul>
+
+<h2>Qué viene en SB-08</h2>
+
+<div class="caja">
+  <strong>Autenticación y autorización con base de datos propia (JWT).</strong> Hasta hoy cualquiera puede llamar a cualquier endpoint.
+  Con Spring Security aparecen dos errores nuevos que este handler deberá traducir: 401 (no autenticado) y 403 (sin permiso),
+  con el mismo formato <code>problem+json</code> y su propio <code>codigo</code>.
+</div>
+
+</main>
+</body>
+</html>

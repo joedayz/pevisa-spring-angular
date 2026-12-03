@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SB-09 · Seguridad con Keycloak · PEVISA</title>
+<style>
+  :root { --verde:#16342c; --papel:#f6f3ec; --linea:#ddd4c4; --menta:#e7f3ee; --rojo:#c0392b; --azul:#1a5276; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.5 "Segoe UI",system-ui,sans-serif; background:var(--papel); color:#14211c; }
+  header { background:var(--verde); color:#f7f4ee; padding:1.6rem 7vw; }
+  header h1 { margin:0; font-size:2rem; }
+  header p  { margin:.3rem 0 0; opacity:.8; }
+  main { padding:1rem 7vw 3rem; max-width:1100px; }
+  h2 { margin-top:2rem; color:var(--verde); border-bottom:2px solid var(--linea); padding-bottom:.3rem; }
+  h3 { margin-top:1.4rem; color:#2c5f52; }
+  pre { background:#14211c; color:#f4f1ea; padding:1rem 1.2rem; border-radius:10px; overflow-x:auto; font-size:.91rem; line-height:1.5; }
+  code { font-family:ui-monospace,Menlo,Consolas,monospace; }
+  pre code { color:inherit; }
+  .caja    { background:var(--menta); border-radius:10px; padding:.8rem 1.1rem; margin:.8rem 0; }
+  .aviso   { background:#fef9e7; border-left:4px solid #f1c40f; padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .peligro { background:#fdedec; border-left:4px solid var(--rojo); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .real    { background:#eaf2f8; border-left:4px solid var(--azul); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .tabla   { width:100%; border-collapse:collapse; background:#fff; margin:.8rem 0; }
+  .tabla th,.tabla td { border:1px solid var(--linea); padding:.5rem .8rem; text-align:left; vertical-align:top; }
+  .tabla th { background:var(--verde); color:#fff; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+  @media(max-width:750px){.grid2{grid-template-columns:1fr;}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>SB-09 · Seguridad con Keycloak</h1>
+  <p>PEVISA Repuestos · Spring Boot 4.1 · Spring Security 7.1 · Keycloak 26.8 · Java 25 · Sesión 9 de 15</p>
+</header>
+
+<main>
+
+<h2>El problema</h2>
+
+<p>En SB-08 la API hacía todo: guardaba cuentas y hashes, verificaba contraseñas, firmaba tokens y custodiaba el
+secreto. Quedaron límites sin resolver: sin refresh token, sin revocación, sin bloqueo por intentos, sin cambio de
+contraseña y sin gestión de cuentas. Y cada nueva aplicación de PEVISA tendría que repetir todo eso.</p>
+
+<p>Un <strong>servidor de identidad</strong> se ocupa de las cuentas y el inicio de sesión para todas las aplicaciones. La API
+deja de ver contraseñas: solo valida tokens.</p>
+
+<div class="caja">
+  <strong>Qué aprenden hoy:</strong>
+  <ul style="margin:.4rem 0">
+    <li>Qué hace un servidor de identidad y qué deja de hacer la API</li>
+    <li>RS256: Keycloak firma con su clave privada y la API verifica con la pública, sin secreto compartido</li>
+    <li>Leer un token real de Keycloak antes de programar contra él</li>
+    <li>Por qué validar <code>aud</code> y <code>typ</code>, con tokens reales que lo demuestran</li>
+    <li>Migrar desde cuentas locales: una migración Flyway que retira tablas</li>
+    <li>Refresh, logout, cuentas desactivadas y fuerza bruta, observados contra Keycloak</li>
+    <li>Qué pasa en la API cuando Keycloak se cae, y un error real que eso destapó</li>
+  </ul>
+</div>
+
+<h2>Qué cambia y qué no</h2>
+
+<div class="grid2">
+<div>
+<h3>Desaparece de la API</h3>
+<ul>
+  <li><code>POST /auth/login</code>, <code>POST /usuarios</code></li>
+  <li>Tabla <code>usuarios</code> (V7 la retira)</li>
+  <li>BCrypt, <code>UsuarioDetailsService</code>, <code>AuthService</code></li>
+  <li><code>JwtEncoder</code>, <code>JwtService</code></li>
+  <li><code>JWT_SECRET</code> y <code>ADMIN_PASSWORD</code></li>
+</ul>
+</div>
+<div>
+<h3>Queda igual</h3>
+<ul>
+  <li>La cadena de filtros (salvo el login)</li>
+  <li><code>@PuedeLeerCatalogo</code>, <code>@PuedeModificarCatalogo</code>…</li>
+  <li>401 y 403 en <code>problem+json</code></li>
+  <li>La matriz de permisos y su test</li>
+  <li>OpenAPI con <code>bearerAuth</code></li>
+</ul>
+</div>
+</div>
+
+<p>Lo único que cambia de verdad en la seguridad es el <code>JwtDecoder</code> y la forma de leer los roles. En SB-08 se dijo
+que sería así, y la separación en <code>JwtConfig</code> lo hizo posible.</p>
+
+<h2>1. Levantar Keycloak</h2>
+
+<pre><code>export KEYCLOAK_ADMIN_PASSWORD=$(openssl rand -hex 16)
+docker compose up -d keycloak
+# consola: http://localhost:8180  (usuario admin, la contraseña de arriba)</code></pre>
+
+<p>El realm se importa de <code>keycloak/pevisa-realm.json</code>:</p>
+
+<table class="tabla">
+  <thead><tr><th>Elemento</th><th>Para qué</th></tr></thead>
+  <tbody>
+    <tr><td>Roles de realm ADMIN, ALMACEN, VENTAS, CONSULTA</td><td>Los mismos de SB-08</td></tr>
+    <tr><td>Cliente <code>pevisa-api</code></td><td>Representa a la API. No inicia sesión: existe para que los tokens digan que van dirigidos a ella (<code>aud</code>).</td></tr>
+    <tr><td>Cliente <code>pevisa-angular</code></td><td>La web: Authorization Code + PKCE, sin secreto. Lo usamos en ANG-02.</td></tr>
+    <tr><td>Cliente <code>pevisa-cli-dev</code></td><td><strong>Solo desarrollo</strong>: permite pedir un token con usuario y contraseña desde <code>curl</code>.</td></tr>
+    <tr><td>Cliente <code>otra-app</code></td><td>Otra aplicación del mismo realm, sin audiencia para la API. Sirve para demostrar por qué se valida <code>aud</code>.</td></tr>
+    <tr><td>Fuerza bruta: 5 intentos</td><td>Bloqueo temporal, creciente hasta 15 minutos</td></tr>
+    <tr><td>Política: 12 caracteres, distinta del usuario</td><td>La que antes vivía en <code>UsuarioService</code></td></tr>
+    <tr><td>Token de acceso: 5 minutos</td><td>En SB-08 eran 30. Ahora se renueva con refresh token.</td></tr>
+    <tr><td>Cuatro usuarios con contraseñas de prueba</td><td><strong>Solo desarrollo</strong>: este archivo nunca se importa en producción.</td></tr>
+  </tbody>
+</table>
+
+<h2>2. Mirar un token real antes de programar</h2>
+
+<pre><code>curl -s -X POST http://localhost:8180/realms/pevisa/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=pevisa-cli-dev \
+  -d username=ana.almacen -d password=ana-clave-dev-123</code></pre>
+
+<p>Decodificado (Keycloak 26.8.2, salida real). Las capturas de esta guía se tomaron con Keycloak en el puerto
+<strong>18180</strong>; con el <code>compose</code> del curso el emisor es <code>http://localhost:8180/realms/pevisa</code>.</p>
+
+<pre><code>HEADER : {"alg": "RS256", "typ": "JWT", "kid": "jC-6HXHuspbPT3agHrVAx1BSY8PXGQgEYYElqpBPdis"}
+  iss                 = http://localhost:18180/realms/pevisa
+  sub                 = e8cdd7d5-1423-443e-a0d9-2c67d8549bab
+  aud                 = pevisa-api
+  azp                 = pevisa-cli-dev
+  typ                 = Bearer
+  preferred_username  = ana.almacen
+  realm_access        = {"roles": ["ALMACEN"]}
+  otros claims: acr, email, email_verified, family_name, given_name, jti, name, sid</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>En SB-08</th><th>En Keycloak</th><th>Consecuencia</th></tr></thead>
+  <tbody>
+    <tr><td>HS256, sin <code>kid</code></td><td>RS256 con <code>kid</code></td><td>Clave pública descargada del endpoint JWKS. <code>kid</code> indica cuál usar.</td></tr>
+    <tr><td><code>"roles": [...]</code></td><td><code>"realm_access": {"roles": [...]}</code></td><td>El convertidor de Spring no lo lee: hace falta <code>KeycloakRolesConverter</code>.</td></tr>
+    <tr><td><code>sub</code> = username</td><td><code>sub</code> = UUID</td><td>El nombre está en <code>preferred_username</code>.</td></tr>
+    <tr><td>Sin <code>aud</code></td><td><code>aud = pevisa-api</code></td><td>Lo pone el <em>audience mapper</em> del cliente. Hay que validarlo (ver abajo).</td></tr>
+    <tr><td>Sin <code>typ</code></td><td><code>typ = Bearer</code></td><td>Distingue el token de acceso de otros que Keycloak emite.</td></tr>
+    <tr><td>Solo usuario y roles</td><td>Nombre, email…</td><td>Datos personales en un token que cualquiera que lo tenga puede leer.</td></tr>
+  </tbody>
+</table>
+
+<div class="aviso">
+  <strong>La regla de la sesión:</strong> antes de escribir código que dependa de un sistema externo, mirar lo que ese sistema
+  emite de verdad. La tabla de arriba salió de un token real, no de la documentación ni de la memoria.
+</div>
+
+<h2>3. Por qué validar <code>aud</code> y <code>typ</code></h2>
+
+<div class="peligro">
+  <strong>Token emitido para <code>otra-app</code>, real:</strong>
+  <pre style="margin:.5rem 0"><code>{"aud": null, "azp": "otra-app", "typ": "Bearer",
+ "realm_access": {"roles": ["ADMIN"]}, "preferred_username": "admin.pevisa"}</code></pre>
+  Mismo realm, misma firma, mismo emisor y rol <strong>ADMIN</strong>. Solo falta <code>aud: pevisa-api</code>. Una API que valida
+  firma y emisor (lo que hacía SB-08) <strong>lo acepta</strong>: cualquier aplicación del realm, o quien robe un token de ella,
+  podría operar como administrador.
+</div>
+
+<p>Keycloak emite además otros tokens firmados por el mismo realm:</p>
+
+<pre><code>ID token       {"aud": "pevisa-cli-dev", "typ": "ID", ...}          ← para el cliente, no para la API
+refresh token  {"aud": "http://localhost:18180/realms/pevisa", "typ": "Refresh", ...}</code></pre>
+
+<pre><code>public static OAuth2TokenValidator&lt;Jwt&gt; validadores(KeycloakProperties p) {
+    return new DelegatingOAuth2TokenValidator&lt;&gt;(
+            JwtValidators.createDefaultWithIssuer(p.issuerUri()),      // firma, exp, nbf, iss
+            new JwtAudienceValidator(p.audiencia()),                     // aud contiene pevisa-api
+            new JwtClaimValidator&lt;String&gt;("typ", "Bearer"::equals));   // es un token de ACCESO
+}</code></pre>
+
+<p>Resultado contra la API en ejecución, con tokens emitidos por Keycloak:</p>
+
+<pre><code>otra-app (mismo realm, rol ADMIN, sin aud)   401
+ID token del admin                           401
+refresh token del admin                      401
+control: access token del admin              200</code></pre>
+
+<p>Al quitar cualquiera de los dos validadores, sus tests fallan (comprobado rompiéndolos a propósito).</p>
+
+<h3>El decodificador</h3>
+
+<pre><code>NimbusJwtDecoder.withJwkSetUri(".../realms/pevisa/protocol/openid-connect/certs")
+        .jwsAlgorithm(SignatureAlgorithm.RS256)
+        .build();</code></pre>
+
+<p>Keycloak publica varios algoritmos en su <em>discovery</em> (PS384, ES384, EdDSA…). Se acepta solo el que usa el realm.
+Un test firma un token con HS256 usando la clave pública como secreto (el ataque clásico de "confusión de algoritmo") y se
+rechaza. Ya no hay ningún secreto en la configuración: robarla no permite emitir tokens.</p>
+
+<h2>4. Los roles</h2>
+
+<pre><code>public Collection&lt;GrantedAuthority&gt; convert(Jwt jwt) {
+    Map&lt;String, Object&gt; realmAccess = jwt.getClaimAsMap("realm_access");
+    if (realmAccess == null || !(realmAccess.get("roles") instanceof Collection&lt;?&gt; roles)) return List.of();
+    return roles.stream()
+            .filter(String.class::isInstance).map(String.class::cast)
+            .filter(ROLES_DE_NEGOCIO::contains)          // solo ADMIN, ALMACEN, VENTAS, CONSULTA
+            .map(rol -&gt; (GrantedAuthority) new SimpleGrantedAuthority("ROLE_" + rol))
+            .toList();
+}</code></pre>
+
+<p>Un realm creado desde la consola agrega a cada usuario <code>default-roles-pevisa</code>, <code>offline_access</code> y
+<code>uma_authorization</code>. Se descartan: un rol que nadie revisó no debe conceder nada por coincidencia de nombre.
+<code>/auth/me</code> muestra las autoridades ya filtradas, que son las que deciden los permisos.</p>
+
+<pre><code>convertidor.setPrincipalClaimName("preferred_username");   // si no, el "usuario" en los logs sería un UUID</code></pre>
+
+<h2>5. Retirar las cuentas locales</h2>
+
+<pre><code>-- V7__retirar_usuarios_locales.sql
+DROP TABLE IF EXISTS usuario_roles;
+DROP TABLE IF EXISTS usuarios;</code></pre>
+
+<p><strong>V6 no se borra ni se edita</strong>: ya se ejecutó en todos los entornos y Flyway guarda su checksum. El esquema solo
+avanza; para deshacer una decisión se escribe otra migración.</p>
+
+<div class="peligro">
+  <strong>V7 borra datos.</strong> En un sistema real, antes de desplegarla: migrar las cuentas a Keycloak (o forzar un cambio de
+  contraseña en el primer ingreso), comprobar que todos entran por Keycloak y respaldar la tabla. Aquí las cuentas de SB-08 eran de prueba.
+</div>
+
+<h2>6. El ciclo de vida, observado</h2>
+
+<pre><code>Refresh:  token nuevo con el refresh token, sin contraseña              → API 200
+Logout:   POST /logout  → 204
+          refresh tras logout                                           → invalid_grant
+          access token tras logout, en la API                           → 200   ⚠
+Cuenta desactivada en Keycloak:
+          login        → "Account disabled"                             ⚠
+          refresh      → "User disabled"
+          access token ya emitido, en la API                            → 200   ⚠
+Fuerza bruta: 6 contraseñas incorrectas → "Invalid user credentials" (×6)
+          la contraseña CORRECTA durante el bloqueo → "Invalid user credentials"</code></pre>
+
+<div class="real">
+  <strong>Lo que Keycloak resolvió y lo que no.</strong>
+  <ul style="margin:.4rem 0">
+    <li><strong>Resuelto:</strong> refresh, logout, desactivación y bloqueo se administran en un solo lugar. Durante el bloqueo,
+        incluso la contraseña correcta recibe el mensaje genérico, así que no revela que hay bloqueo.</li>
+    <li><strong>No resuelto:</strong> el access token <em>sigue valiendo en la API</em> hasta que vence, tras el logout y tras desactivar
+        la cuenta. La API sigue sin estado: no le pregunta a Keycloak en cada petición. Lo que cambió es la ventana, que bajó de 30 a
+        <strong>5 minutos</strong>, y que la sesión ya no se puede extender: el refresh se rechaza.</li>
+    <li><strong>Peor que SB-08:</strong> con el <em>password grant</em>, una cuenta desactivada responde <code>Account disabled</code>,
+        lo que <strong>revela que la cuenta existe</strong>. SB-08 respondía igual en todos los casos. Es otra razón para que ese flujo
+        quede solo en desarrollo; no se probó qué muestra la pantalla de login de Keycloak en el navegador.</li>
+  </ul>
+</div>
+
+<p>Si cinco minutos es demasiado, la alternativa es la <em>introspección</em> (preguntarle a Keycloak por cada token), a cambio de
+una llamada de red por petición y de que la API dependa de que Keycloak responda siempre.</p>
+
+<h2>7. Cuando Keycloak se cae</h2>
+
+<pre><code>Instancia de la API que ya tenía las claves en caché   → token válido: 200
+Instancia nueva, sin claves en caché                   → arranca bien; token válido: 401 "Inicie sesión nuevamente"   ✗</code></pre>
+
+<div class="peligro">
+  <strong>Un error real que destapó esta prueba.</strong> El 401 decía "inicie sesión nuevamente" ante un token <em>válido</em>, con
+  <code>"instance": "/error"</code> en lugar de la ruta pedida. Volver a iniciar sesión no arregla nada: Keycloak está caído.
+  <br><br>
+  La causa: si el decodificador no puede descargar las claves, Spring Security lanza <code>AuthenticationServiceException</code> y,
+  por defecto, la <strong>vuelve a lanzar</strong> en lugar de entregarla al <em>entry point</em>. La petición terminaba en el
+  <code>/error</code> del contenedor, que no tiene token, y de ahí salía el 401.
+</div>
+
+<pre><code>// SeguridadConfig: que el fallo llegue a nuestro manejador
+AuthenticationEntryPointFailureHandler fallos = new AuthenticationEntryPointFailureHandler(manejador);
+fallos.setRethrowAuthenticationServiceException(false);
+filtro.setAuthenticationFailureHandler(fallos);
+
+// GlobalExceptionHandler: más específico que AuthenticationException → Spring elige este
+@ExceptionHandler(AuthenticationServiceException.class)
+public ProblemDetail manejarIdentidadNoDisponible(...) { ... IDENTIDAD_NO_DISPONIBLE ... }</code></pre>
+
+<p>Con la corrección, contra el servidor en ejecución y Keycloak apagado:</p>
+
+<pre><code>HTTP 503
+{"codigo": "IDENTIDAD_NO_DISPONIBLE", "status": 503, "instance": "/api/v1/repuestos",
+ "detail": "No se pudo verificar la sesión porque el servidor de identidad no responde. Intente en unos minutos."}</code></pre>
+
+<p>Al volver Keycloak, la API se recuperó <strong>sin reiniciarse</strong>: vio un <code>kid</code> nuevo y descargó las claves nuevas sola.</p>
+
+<div class="aviso">
+  <strong>Claves que desaparecen.</strong> Al recrear el contenedor, Keycloak generó claves nuevas (<code>kid</code> distinto) y el
+  token anterior pasó a 401. En <code>start-dev</code> las claves viven en una base dentro del contenedor. En producción Keycloak
+  necesita una base persistente: si no, cada reinicio cierra la sesión de todo el mundo.
+</div>
+
+<h2>Cómo se prueba sin Keycloak</h2>
+
+<p>Los tests no levantan Keycloak, igual que no levantan Redis desde SB-05. <code>TokensDePrueba</code> genera un par de claves
+RSA y firma tokens <strong>con la forma de los reales</strong> del paso 2. El decodificador de los tests usa esa clave pública,
+pero las reglas son las de producción: llama a <code>JwtConfig.validadores()</code>.</p>
+
+<pre><code>@TestBean JwtDecoder jwtDecoder;                // Spring Framework 7: reemplaza solo este bean
+static JwtDecoder jwtDecoder() { return TokensDePrueba.decodificador(); }</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>Test</th><th>Qué prueba</th></tr></thead>
+  <tbody>
+    <tr><td><code>ValidacionTokenKeycloakTest</code> (12)</td><td>Cada regla por separado: otra aplicación sin <code>aud</code>, <code>aud</code> ajena, ID token, refresh token, sin <code>typ</code>, otro realm, vencido, otra clave, confusión de algoritmo; y que <code>aud</code> como texto o con varias audiencias se acepte.</td></tr>
+    <tr><td><code>KeycloakRolesConverterTest</code> (6)</td><td>Roles de realm, roles técnicos descartados, nombres parecidos, el formato de SB-08 ignorado, roles de cliente ignorados, formatos inesperados sin excepción.</td></tr>
+    <tr><td><code>KeycloakIntegracionTest</code> (7)</td><td>Aplicación completa: <code>/me</code> con <code>preferred_username</code>, roles que gobiernan el acceso, solo roles técnicos, siete tokens rechazados con el mismo cuerpo, actuator y V7 aplicada.</td></tr>
+    <tr><td><code>SeguridadAutorizacionTest</code> (69)</td><td>La matriz de SB-08 sin los endpoints de usuarios, más: no hay login local, y Keycloak caído da 503.</td></tr>
+    <tr><td><code>KeycloakPropertiesTest</code> (2)</td><td>La API arranca sin Keycloak; sin issuer o sin audiencia, no arranca.</td></tr>
+  </tbody>
+</table>
+
+<div class="aviso">
+  <strong>Lo que estos tests no garantizan:</strong> que Keycloak siga emitiendo tokens con esa forma. Si una versión futura
+  cambia dónde pone los roles, los tests siguen en verde y producción no. Por eso el paso 2 se repite con cada actualización de
+  Keycloak. En SB-11, Testcontainers permite automatizarlo.
+</div>
+
+<h2>Ejercicio</h2>
+
+<div class="caja">
+  <ol>
+    <li><code>start/</code> es el código de SB-08 completo: compila y pasa sus tests. Esta sesión es una migración.</li>
+    <li>Levantar Keycloak y hacer el paso 2: pedir un token de <code>pevisa-cli-dev</code> y otro de <code>otra-app</code>, y comparar <code>aud</code>, <code>azp</code> y <code>typ</code>.</li>
+    <li>TODOs 1 y 2: V7 y retirar las piezas de cuentas locales. Pregunta del TODO 1 antes de escribirla.</li>
+    <li>TODOs 3 a 6: propiedades, decodificador RS256, convertidor y cadena de filtros.</li>
+    <li>Probar con <code>curl</code> la matriz de permisos con los cuatro usuarios del realm.</li>
+    <li>Quitar el <code>JwtAudienceValidator</code> y repetir la llamada con el token de <code>otra-app</code>. ¿Qué responde?</li>
+    <li>Hacer logout en Keycloak y usar el access token anterior contra la API. Explicar el resultado.</li>
+    <li>Arrancar una instancia nueva de la API con Keycloak apagado y llamar con un token válido. Leer la respuesta, y después hacer el TODO 7.</li>
+    <li><strong>Desafío:</strong> ¿qué cambiaría si la API usara introspección en lugar de validar el JWT localmente? ¿Qué se gana y qué se pierde con Keycloak caído?</li>
+  </ol>
+</div>
+
+<h2>Limitaciones conocidas</h2>
+
+<ul>
+  <li>Un access token vale hasta 5 minutos tras el logout o la desactivación de la cuenta.</li>
+  <li>El realm importado tiene usuarios con contraseñas conocidas: es solo para desarrollo.</li>
+  <li>Keycloak en <code>start-dev</code>: sin HTTPS, sin base persistente. Producción en SB-15.</li>
+  <li>El <code>issuer-uri</code> debe coincidir exactamente con el <code>iss</code> del token. Si la API corre dentro de Docker y llega a Keycloak por otro nombre (<code>keycloak:8080</code>), los tokens no validan. Se resuelve fijando el hostname de Keycloak (SB-15).</li>
+  <li>No se probó contra Postgres real ni el flujo de login en el navegador (llega con Angular, ANG-02).</li>
+</ul>
+
+<h2>Qué viene en SB-10</h2>
+
+<div class="caja">
+  <strong>Auditoría.</strong> Ahora la API sabe <em>quién</em> hace cada petición (<code>preferred_username</code>). En SB-10 se registra
+  quién creó y modificó cada repuesto, y se escribe el primer <strong>aspecto propio</strong> (AOP), el que se prometió desde SB-01.
+</div>
+
+</main>
+</body>
+</html>

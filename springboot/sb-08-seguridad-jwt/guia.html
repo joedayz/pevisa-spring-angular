@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SB-08 · Seguridad con JWT y base de datos propia · PEVISA</title>
+<style>
+  :root { --verde:#16342c; --papel:#f6f3ec; --linea:#ddd4c4; --menta:#e7f3ee; --rojo:#c0392b; --azul:#1a5276; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:17px/1.5 "Segoe UI",system-ui,sans-serif; background:var(--papel); color:#14211c; }
+  header { background:var(--verde); color:#f7f4ee; padding:1.6rem 7vw; }
+  header h1 { margin:0; font-size:2rem; }
+  header p  { margin:.3rem 0 0; opacity:.8; }
+  main { padding:1rem 7vw 3rem; max-width:1100px; }
+  h2 { margin-top:2rem; color:var(--verde); border-bottom:2px solid var(--linea); padding-bottom:.3rem; }
+  h3 { margin-top:1.4rem; color:#2c5f52; }
+  pre { background:#14211c; color:#f4f1ea; padding:1rem 1.2rem; border-radius:10px; overflow-x:auto; font-size:.91rem; line-height:1.5; }
+  code { font-family:ui-monospace,Menlo,Consolas,monospace; }
+  pre code { color:inherit; }
+  .caja    { background:var(--menta); border-radius:10px; padding:.8rem 1.1rem; margin:.8rem 0; }
+  .aviso   { background:#fef9e7; border-left:4px solid #f1c40f; padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .peligro { background:#fdedec; border-left:4px solid var(--rojo); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .real    { background:#eaf2f8; border-left:4px solid var(--azul); padding:.7rem 1rem; border-radius:6px; margin:.8rem 0; }
+  .tabla   { width:100%; border-collapse:collapse; background:#fff; margin:.8rem 0; }
+  .tabla th,.tabla td { border:1px solid var(--linea); padding:.5rem .8rem; text-align:left; vertical-align:top; }
+  .tabla th { background:var(--verde); color:#fff; }
+  .si { color:#1e8449; font-weight:bold; } .no { color:var(--rojo); }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+  @media(max-width:750px){.grid2{grid-template-columns:1fr;}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>SB-08 · Seguridad con JWT y base de datos propia</h1>
+  <p>PEVISA Repuestos · Spring Boot 4.1 · Spring Security 7.1 · Java 25 · Sesión 8 de 15</p>
+</header>
+
+<main>
+
+<h2>El problema</h2>
+
+<p>Hasta SB-07, cualquiera que llegue a la URL puede borrar un repuesto, cambiar un precio o leer el historial de
+pedidos del ERP. No hay forma de saber quién hizo qué, ni de impedir que un vendedor modifique el stock.</p>
+
+<div class="caja">
+  <strong>Qué aprenden hoy:</strong>
+  <ul style="margin:.4rem 0">
+    <li>Autenticación (quién eres) frente a autorización (qué puedes hacer)</li>
+    <li>Guardar contraseñas: BCrypt, la sal, el prefijo de algoritmo y el límite de 72 bytes</li>
+    <li>JWT: qué contiene, por qué está firmado y no cifrado, y cómo se valida</li>
+    <li>La cadena de filtros de Spring Security 7: denegar por defecto, sin sesión, CSRF y CORS</li>
+    <li>Roles con <code>@PreAuthorize</code> y anotaciones con nombre de negocio</li>
+    <li>Errores 401 y 403 con el mismo formato que el resto de la API</li>
+    <li>Los ataques clásicos contra un JWT y cómo se comprueba que fallan</li>
+    <li>El límite principal de un token sin estado, y qué hacer con él</li>
+  </ul>
+</div>
+
+<h2>El flujo</h2>
+
+<pre><code>1. POST /api/v1/auth/login  {"username":"ana", "password":"..."}
+        │  AuthenticationManager → UsuarioDetailsService (tabla usuarios) → BCrypt compara el hash
+        ▼
+   200  {"accessToken":"eyJhbGciOiJIUzI1NiJ9...", "tokenType":"Bearer", "expiresIn":1800}
+
+2. GET /api/v1/repuestos      Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...
+        │  filtro del resource server: verifica firma, emisor y vencimiento → roles del token
+        │  @PuedeLeerCatalogo: ¿alguno de sus roles puede leer?
+        ▼
+   200 / 401 / 403</code></pre>
+
+<p>La base de datos se consulta <strong>solo en el login</strong>. Después, cada petición se autentica con el token,
+sin ir a la base ni guardar sesión en el servidor. Por eso varias instancias pueden atender a la misma persona.</p>
+
+<h2>Los roles de PEVISA</h2>
+
+<table class="tabla">
+  <thead><tr><th>Operación</th><th>ADMIN</th><th>ALMACEN</th><th>VENTAS</th><th>CONSULTA</th></tr></thead>
+  <tbody>
+    <tr><td>Leer el catálogo</td><td class="si">sí</td><td class="si">sí</td><td class="si">sí</td><td class="si">sí</td></tr>
+    <tr><td>Crear, reemplazar y eliminar repuestos</td><td class="si">sí</td><td class="si">sí</td><td class="no">no</td><td class="no">no</td></tr>
+    <tr><td>Historial de pedidos del ERP</td><td class="si">sí</td><td class="no">no</td><td class="si">sí</td><td class="no">no</td></tr>
+    <tr><td>Crear usuarios</td><td class="si">sí</td><td class="no">no</td><td class="no">no</td><td class="no">no</td></tr>
+    <tr><td><code>/auth/me</code></td><td class="si">sí</td><td class="si">sí</td><td class="si">sí</td><td class="si">sí</td></tr>
+    <tr><td><code>/actuator/*</code> (salvo health e info)</td><td class="si">sí</td><td class="no">no</td><td class="no">no</td><td class="no">no</td></tr>
+  </tbody>
+</table>
+
+<p>La matriz vive en cuatro anotaciones con nombre de negocio, en lugar de expresiones repartidas por los controllers:</p>
+
+<pre><code>@Target({METHOD, TYPE})
+@Retention(RUNTIME)
+@PreAuthorize("hasAnyRole('ALMACEN','ADMIN')")
+public @interface PuedeModificarCatalogo { }
+
+// en el controller
+@PuedeModificarCatalogo
+@PutMapping("/{id}")
+public RepuestoResponse actualizar(...)</code></pre>
+
+<p><code>SeguridadAutorizacionTest</code> recorre <strong>cada endpoint con cada rol y sin token</strong> (77 casos) y exige
+el resultado exacto de la tabla. Si alguien agrega un endpoint y olvida la anotación, cualquier usuario autenticado
+podría usarlo. Ese test es lo que lo detecta.</p>
+
+<h2>Contraseñas</h2>
+
+<pre><code>@Bean
+public PasswordEncoder passwordEncoder() {
+    return PasswordEncoderFactories.createDelegatingPasswordEncoder();
+}
+// guarda: {bcrypt}$2a$10$N9qo8uLOickgx2ZMRZoMye... (68 caracteres)</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>Propiedad</th><th>Por qué importa</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Lento a propósito</strong></td><td>Si roban la tabla, probar millones de contraseñas por segundo no es posible.</td></tr>
+    <tr><td><strong>Sal por usuario</strong></td><td>Dos personas con la misma contraseña tienen hashes distintos (hay un test). Las tablas precalculadas no sirven.</td></tr>
+    <tr><td><strong>Prefijo <code>{bcrypt}</code></strong></td><td>El día que haya que cambiar de algoritmo, los hashes viejos siguen funcionando.</td></tr>
+  </tbody>
+</table>
+
+<div class="real">
+  <strong>El límite de 72 bytes, comprobado.</strong> BCrypt solo procesa los primeros 72 <em>bytes</em> de la contraseña, y
+  Spring Security 7 rechaza las más largas con una excepción:
+  <pre style="margin:.5rem 0"><code>encode(72 bytes): OK
+encode(73 bytes): IllegalArgumentException - password cannot be more than 72 bytes
+encode(80 bytes): IllegalArgumentException   ← 40 caracteres "ñ" (cada uno ocupa 2 bytes)</code></pre>
+  <code>@Size(max = 72)</code> cuenta <em>caracteres</em>, así que 40 "ñ" pasan la validación y la creación terminaba en 500.
+  <code>UsuarioService</code> valida los bytes y responde 400 <code>CONTRASENA_INVALIDA</code>. Al quitar esa validación, un test pasa de 400 a 500.
+</div>
+
+<p><strong>Política:</strong> mínimo 12 caracteres y máximo 72 bytes. Se prioriza el largo sobre reglas de composición
+("una mayúscula y un símbolo"), que empujan a contraseñas previsibles como <code>Contrasena1!</code>.</p>
+
+<h2>El JWT</h2>
+
+<p>Este es un token real emitido por la aplicación, con el payload (la parte del medio) decodificado:</p>
+
+<pre><code>eyJhbGciOiJIUzI1NiJ9 . eyJpc3MiOiJwZXZpc2EtcmV... . firma
+      cabecera                  payload                 HMAC-SHA256
+
+{"iss":"pevisa-repuestos", "sub":"admin", "exp":1796190819, "iat":1796189019,
+ "jti":"fe324d8f-761d-4d1f-9d63-c622b43b8af5", "roles":["ADMIN"]}</code></pre>
+
+<div class="peligro">
+  <strong>Firmado, no cifrado.</strong> Cualquiera que tenga el token puede leer su contenido: es base64. La firma solo
+  garantiza que nadie lo modificó. Nunca van dentro contraseñas, datos personales ni nada que no deba ver quien lo porta.
+</div>
+
+<h3>Validación</h3>
+
+<pre><code>NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(clave)
+        .macAlgorithm(MacAlgorithm.HS256)      // un solo algoritmo, el del servidor
+        .build();
+decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer("pevisa-repuestos"));   // exp, nbf e iss</code></pre>
+
+<p>Se valida la firma, que no esté vencido (con 60 segundos de tolerancia de reloj) y que lo haya emitido esta aplicación.</p>
+
+<div class="aviso">
+  <strong>Una honestidad sobre <code>.macAlgorithm(HS256)</code>.</strong> Al quitar esa línea, ningún test falló. Revisando
+  el código de Spring Security, <code>withSecretKey()</code> ya usa HS256 por defecto: la línea no cambia el comportamiento,
+  solo lo deja escrito. Lo que importa es que el decodificador acepta un algoritmo fijado por el servidor, no el que declare
+  la cabecera del token. Por eso un token con <code>"alg": "none"</code> se rechaza igual. El comentario del código se corrigió.
+</div>
+
+<h3>El secreto</h3>
+
+<pre><code>app:
+  seguridad:
+    jwt:
+      secreto: ${JWT_SECRET:}       # sin valor por defecto, a propósito
+      emisor: pevisa-repuestos
+      expiracion: 30m</code></pre>
+
+<pre><code># generar uno
+export JWT_SECRET=$(openssl rand -base64 48)
+
+# sin él, la aplicación no arranca (salida real):
+APPLICATION FAILED TO START
+    Property: app.seguridad.jwt.secreto
+    Reason: Falta el secreto del JWT: defina la variable de entorno JWT_SECRET</code></pre>
+
+<p>Un secreto por defecto en <code>application.yml</code> terminaría en producción, y con él cualquiera podría firmar un token
+de administrador. Que la aplicación no arranque es más seguro que arrancar "funcionando" con un secreto adivinable.</p>
+
+<div class="aviso">
+  <strong>HS256 frente a RS256.</strong> Con HS256 la misma clave firma y verifica. Sirve cuando emisor y verificador son la
+  misma aplicación, como aquí. Si otro servicio tuviera que validar nuestros tokens, necesitaría la clave, y con ella también
+  podría <em>firmar</em>. RS256 usa un par de claves: el emisor firma con la privada y los demás verifican con la pública.
+  En SB-09, Keycloak hace exactamente eso.
+</div>
+
+<h2>La cadena de filtros</h2>
+
+<pre><code>http
+    .csrf(csrf -&gt; csrf.disable())
+    .cors(c -&gt; c.configurationSource(cors))
+    .sessionManagement(s -&gt; s.sessionCreationPolicy(STATELESS))
+    .authorizeHttpRequests(a -&gt; a
+        .requestMatchers(POST, "/api/v1/auth/login").permitAll()
+        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+        .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", ...).permitAll()
+        .requestMatchers("/actuator/**").hasRole("ADMIN")
+        .anyRequest().authenticated())                      // denegar por defecto
+    .oauth2ResourceServer(o -&gt; o.jwt(j -&gt; j.jwtAuthenticationConverter(convertidor)) ...)</code></pre>
+
+<table class="tabla">
+  <thead><tr><th>Decisión</th><th>Por qué</th></tr></thead>
+  <tbody>
+    <tr><td><strong>CSRF desactivado</strong></td><td>CSRF ataca a quien se autentica con una <em>cookie</em>, que el navegador envía solo. Aquí el token va en el encabezado <code>Authorization</code>, que el navegador no adjunta por su cuenta. Si algún día se pasara a cookies, hay que reactivarlo.</td></tr>
+    <tr><td><strong>STATELESS</strong></td><td>Sin sesión en el servidor: varias instancias detrás de un balanceador sin sesiones compartidas.</td></tr>
+    <tr><td><strong>Denegar por defecto</strong></td><td>Lo que no está en la lista pública exige estar autenticado. Un endpoint nuevo nace protegido.</td></tr>
+    <tr><td><strong>Actuator restringido</strong></td><td><code>/actuator/health</code> es público para los balanceadores, sin detalles internos. <code>/actuator/flyway</code> y el resto exigen ADMIN.</td></tr>
+    <tr><td><strong>CORS con lista explícita</strong></td><td>Solo <code>http://localhost:4200</code> (Angular) por defecto, configurable con <code>CORS_ORIGENES</code>. Nunca <code>*</code>.</td></tr>
+  </tbody>
+</table>
+
+<h3>Del token a los permisos</h3>
+
+<pre><code>JwtGrantedAuthoritiesConverter autoridades = new JwtGrantedAuthoritiesConverter();
+autoridades.setAuthoritiesClaimName("roles");   // por defecto Spring leería "scope"
+autoridades.setAuthorityPrefix("ROLE_");        // "ADMIN" → ROLE_ADMIN, que es lo que busca hasRole('ADMIN')</code></pre>
+
+<div class="real">
+  <strong>Lo nuevo de Spring Security 7: las autoridades de factor.</strong> Al autenticar, Spring Security 7 agrega además
+  autoridades como <code>FACTOR_PASSWORD</code> o <code>FACTOR_BEARER</code>: registran <em>con qué</em> se autenticó el usuario
+  (base de la autenticación multifactor). La primera versión de <code>AuthService</code> copiaba todas las autoridades al token,
+  y un test lo detectó: <code>"roles": ["ALMACEN", "FACTOR_PASSWORD", "VENTAS"]</code>. Ahora solo se copian las <code>ROLE_*</code>.
+</div>
+
+<h2>401 y 403 con el formato de siempre</h2>
+
+<p>Los fallos de seguridad ocurren en la cadena de filtros, <strong>antes</strong> de llegar al controller, así que
+<code>@RestControllerAdvice</code> no los ve. <code>ManejadorErroresSeguridad</code> los entrega al
+<code>HandlerExceptionResolver</code> de Spring MVC, y así pasan por <code>GlobalExceptionHandler</code>. Salidas reales:</p>
+
+<div class="grid2">
+<div>
+<pre><code>HTTP 401   WWW-Authenticate: Bearer
+{
+  "status": 401,
+  "title": "No autenticado",
+  "codigo": "NO_AUTENTICADO",
+  "detail": "Credenciales ausentes, inválidas
+             o vencidas. Inicie sesión nuevamente."
+}</code></pre>
+</div>
+<div>
+<pre><code>HTTP 403
+{
+  "status": 403,
+  "title": "Acceso denegado",
+  "codigo": "PROHIBIDO",
+  "detail": "No tiene permiso para realizar
+             esta operación."
+}</code></pre>
+</div>
+</div>
+
+<p>El 401 es igual sea cual sea la causa (firma, vencimiento, emisor). Explicarle a quien ataca <em>por qué</em> falló el
+token solo le da pistas. Una ruta inexistente sin token también responde 401 y no 404, para no revelar qué rutas existen.</p>
+
+<h2>Login: no revelar qué usuarios existen</h2>
+
+<p>Usuario inexistente, contraseña incorrecta y cuenta desactivada responden exactamente lo mismo. En la prueba real, las
+dos primeras causas dieron el mismo cuerpo, con un hash idéntico:</p>
+
+<pre><code>rosa.consulta + clave incorrecta   → 96df6a52bd6684bacabf08ae664e7ed5
+nadie.existe  + cualquier clave    → 96df6a52bd6684bacabf08ae664e7ed5
+{"codigo":"CREDENCIALES_INVALIDAS", "detail":"Usuario o contraseña incorrectos.", ...}</code></pre>
+
+<p>Si cada causa tuviera su mensaje, cualquiera podría averiguar qué cuentas existen probando nombres. La causa real se
+escribe <strong>solo en el log</strong>. Además, <code>DaoAuthenticationProvider</code> incluye una defensa contra ataques de tiempo
+(<code>mitigateAgainstTimingAttack</code>): si el usuario no existe, igual compara la contraseña contra un hash de relleno,
+para que la demora no lo delate. Está en el código de Spring Security 7.1.2; en esta sesión no se midieron los tiempos.</p>
+
+<h3>Lo que nunca va al log</h3>
+
+<ul>
+  <li><strong>Contraseñas.</strong> <code>LoginRequest</code> y <code>CrearUsuarioRequest</code> excluyen <code>password</code> del <code>toString()</code>, y
+      <code>Usuario</code> excluye el hash. Por eso <code>Usuario</code> no usa <code>@Data</code>.</li>
+  <li><strong>Líneas falsas.</strong> Un "usuario" como <code>ana\nINFO Login correcto usuario='admin'</code> podría inventar una línea en el log.
+      Solo se escribe si tiene un formato inofensivo; si no, <code>(formato inválido)</code>.</li>
+</ul>
+
+<p>En la prueba real, tras varios logins correctos y fallidos, el log tenía 0 contraseñas y 0 apariciones del secreto JWT.</p>
+
+<h2>El primer administrador</h2>
+
+<p>Solo un ADMIN puede crear usuarios, pero al empezar no hay ninguno. Una migración con un usuario y una contraseña fijos
+llevaría esa contraseña a producción. <code>AdminInicial</code> crea un ADMIN al arrancar desde variables de entorno, y solo si la tabla está vacía:</p>
+
+<pre><code>ADMIN_USUARIO=admin ADMIN_PASSWORD='una-clave-larga-y-unica' JWT_SECRET=... mvn spring-boot:run
+# log: Administrador inicial creado: 'admin'. Quite ADMIN_PASSWORD del entorno.</code></pre>
+
+<h2>Ataques contra el token: comprobados</h2>
+
+<p>Cada uno se probó dos veces: con un test automático y contra el servidor en ejecución con <code>curl</code>.</p>
+
+<table class="tabla">
+  <thead><tr><th>Ataque</th><th>Qué intenta</th><th>Resultado</th></tr></thead>
+  <tbody>
+    <tr><td>Firmado con una clave adivinada</td><td>Firmar un token de ADMIN sin conocer el secreto</td><td>401</td></tr>
+    <tr><td><code>"alg": "none"</code></td><td>Un token sin firma que pide ADMIN</td><td>401</td></tr>
+    <tr><td>Payload adulterado</td><td>Cambiar <code>roles</code> a ADMIN y reutilizar la firma original</td><td>401</td></tr>
+    <tr><td>Vencido</td><td>Reutilizar un token viejo, aun firmado con el secreto real</td><td>401</td></tr>
+    <tr><td>Otro emisor</td><td>Un token válido de otro sistema con la misma clave</td><td>401</td></tr>
+    <tr><td><em>Control:</em> token correcto</td><td>Firmado con el secreto real y datos válidos</td><td>200</td></tr>
+  </tbody>
+</table>
+
+<p>El control positivo importa: sin él, todos los 401 podrían deberse a otro problema (por ejemplo, que nada funcione).</p>
+
+<h2>El límite principal: el token sobrevive</h2>
+
+<div class="peligro">
+  <strong>Si se desactiva una cuenta, sus tokens siguen valiendo hasta que vencen.</strong> El token se valida sin consultar
+  la base, así que el servidor no se entera. Lo mismo pasa si a alguien le quitan un rol: su token conserva el rol viejo.
+  Hay un test que lo demuestra a propósito: tras desactivar la cuenta, el login falla, pero el token anterior sigue abriendo puertas.
+</div>
+
+<table class="tabla">
+  <thead><tr><th>Mitigación</th><th>Costo</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Vida corta</strong> (30 minutos, la de hoy)</td><td>La ventana de exposición es como máximo de 30 minutos. El usuario debe volver a iniciar sesión.</td></tr>
+    <tr><td><strong>Refresh token</strong> de vida larga para pedir nuevos tokens de acceso</td><td>Al renovar sí se consulta la base: ahí se nota la desactivación. Hay que guardar y revocar los refresh tokens.</td></tr>
+    <tr><td><strong>Lista de revocación</strong> por <code>jti</code> (por ejemplo, en Redis)</td><td>Una consulta por petición: se pierde parte de la ventaja de no tener estado.</td></tr>
+  </tbody>
+</table>
+
+<p>Esta sesión implementa solo la vida corta. Refresh tokens y revocación quedan fuera; en SB-09, Keycloak los trae resueltos.</p>
+
+<h2>OpenAPI</h2>
+
+<ul>
+  <li><strong>Esquema <code>bearerAuth</code></strong>: Swagger UI muestra el botón <em>Authorize</em>, y el cliente generado de Angular sabe que debe enviar el token.</li>
+  <li><strong>401 y 403 automáticos</strong>: un <code>OperationCustomizer</code> agrega el 401 a todo endpoint no <code>@Publico</code> y el 403 a los que tienen regla de rol.
+      Como es transversal, no depende de acordarse en cada endpoint, y a diferencia de un <code>@ApiResponse</code> no elimina la respuesta 200 (la trampa de SB-06).</li>
+  <li><strong>El login es el único público</strong>, y un test lo exige. La lista pública existe en dos sitios (<code>SeguridadConfig</code> y <code>@Publico</code>); el test impide que diverjan.</li>
+</ul>
+
+<h2>Un hallazgo que no era de seguridad</h2>
+
+<div class="real">
+  <strong>Un defecto de H2 2.4.240</strong>, la versión que trae Spring Boot 4.1.2. Al guardar un usuario con roles, la base de pruebas
+  respondía <code>Check constraint invalid</code> aunque el rol era válido. Se descartaron varias hipótesis (el tipo JDBC del enum,
+  la URL, el modo de H2) hasta reproducirlo fuera de Spring: una <code>CHECK</code> con varios valores (<code>IN</code> u <code>OR</code>) falla
+  cuando se evalúa desde una conexión distinta a la que la creó, que en los tests es la de Flyway.
+  <pre style="margin:.5rem 0"><code>H2 2.4.240   rol IN ('ADMIN','ALMACEN')  → Check constraint invalid
+H2 2.5.252   rol IN ('ADMIN','ALMACEN')  → OK</code></pre>
+  Se fijó <code>h2.version</code> a 2.5.252 en el <code>pom.xml</code> de esta sesión, con un comentario. En producción (Postgres) no ocurre.
+  La lección: cuando una explicación no cierra, reproducir con lo mínimo antes de cambiar el código.
+</div>
+
+<h2>Tests de esta sesión</h2>
+
+<table class="tabla">
+  <thead><tr><th>Test</th><th>Qué prueba</th></tr></thead>
+  <tbody>
+    <tr><td><code>SeguridadAutorizacionTest</code> (77)</td><td>La matriz completa: 14 endpoints × 4 roles, más cada endpoint sin token. Además: token inválido, ruta inexistente sin token, y la conversión del claim <code>roles</code> a autoridades.</td></tr>
+    <tr><td><code>AuthIntegracionTest</code> (20)</td><td>Aplicación completa con H2, sin mocks: login real, contenido y vida del token, misma respuesta para las tres causas de fallo, contraseñas fuera del log, inyección en el log, los cinco ataques y el control, el límite de la cuenta desactivada, creación de usuarios con hash, política de contraseñas, CORS y actuator.</td></tr>
+    <tr><td><code>AuthServiceTest</code> (8)</td><td>Roles sin prefijo y ordenados, factores excluidos, normalización, y cinco tipos de fallo que terminan en la misma excepción sin causa adjunta.</td></tr>
+    <tr><td><code>UsuarioServiceTest</code> (6)</td><td>Hash real, sal distinta para la misma contraseña, duplicado, largo mínimo y límite de 72 bytes.</td></tr>
+    <tr><td><code>UsuarioRepositoryTest</code> (6)</td><td>Roles guardados y recuperados, borrado en cascada, y las constraints de la base: duplicado, mayúsculas y rol inexistente.</td></tr>
+    <tr><td><code>JwtPropertiesTest</code> (5)</td><td>La aplicación no arranca sin secreto, con 31 caracteres o sin expiración; sí con 32.</td></tr>
+    <tr><td><code>OpenApiContratoTest</code> (23)</td><td>Se agregan: esquema bearer, login como único público, 401 en todo lo protegido, 403 donde hay regla, códigos de seguridad, y que el usuario no expone la contraseña.</td></tr>
+    <tr><td><code>AdminInicialTest</code>, <code>ToStringSeguroTest</code></td><td>El primer ADMIN solo con la tabla vacía, y ningún <code>toString()</code> con secretos.</td></tr>
+  </tbody>
+</table>
+
+<p><strong>Comprobación de que los tests sirven:</strong> se rompieron a propósito cinco defensas. Cuatro fallaron como se esperaba
+(sin validar el emisor, VENTAS con permiso de escritura, un mensaje distinto por causa, sin el límite de bytes). La quinta,
+quitar <code>.macAlgorithm(HS256)</code>, no falló, y eso reveló que la línea era redundante.</p>
+
+<h2>Ejercicio</h2>
+
+<div class="caja">
+  <ol>
+    <li>Abrir <code>start/</code>. Arranca con una cadena de seguridad <strong>provisional que deja todo abierto</strong>: comprobar con <code>curl</code> que se puede crear un usuario sin token.</li>
+    <li>Completar los TODOs del 1 al 13, en orden.</li>
+    <li>Después del TODO 9, repetir el <code>curl</code> del paso 1. ¿Qué responde ahora?</li>
+    <li>Iniciar sesión, copiar el token y decodificar la parte del medio con <code>base64 -d</code>. ¿Qué datos ve cualquiera que tenga el token?</li>
+    <li>Crear un usuario por rol y recorrer la tabla de permisos con <code>curl</code>.</li>
+    <li>En el TODO 7, imprimir <code>autenticado.getAuthorities()</code> la primera vez. ¿Qué aparece además de los roles?</li>
+    <li>Copiar <code>SeguridadAutorizacionTest</code> desde <code>solution/</code>. Agregar <code>'VENTAS'</code> a <code>@PuedeModificarCatalogo</code> y ver cuántos casos fallan.</li>
+    <li><strong>Desafío:</strong> desactivar una cuenta (directamente en la base) con su token todavía vigente. ¿Qué pasa con el login? ¿Y con el token?
+        ¿Qué cambiaría si la vida del token fuera de 8 horas?</li>
+  </ol>
+</div>
+
+<h2>Limitaciones conocidas</h2>
+
+<ul>
+  <li>Sin refresh tokens ni revocación: un token vale hasta que vence, aunque se desactive la cuenta o cambien sus roles.</li>
+  <li>Sin límite de intentos de login: es posible probar contraseñas sin freno. Se trata en SB-13 (resiliencia y limitación de tasa).</li>
+  <li>Solo se pueden crear usuarios: no hay endpoints para desactivarlos, cambiar roles o cambiar la contraseña.</li>
+  <li>La documentación OpenAPI y Swagger UI son públicas; en producción se desactivan.</li>
+  <li>No se probó contra Postgres real: los tests usan H2 y la prueba manual también.</li>
+</ul>
+
+<h2>Qué viene en SB-09</h2>
+
+<div class="caja">
+  <strong>Keycloak.</strong> Las cuentas, el login, las contraseñas, los refresh tokens y la revocación pasan a un servidor de
+  identidad. En esta aplicación desaparecen <code>UsuarioDetailsService</code>, <code>AuthService</code>, la tabla de usuarios y el
+  secreto. Cambia el <code>JwtDecoder</code> (ahora con la clave pública de Keycloak, RS256) y el lugar del token donde están los roles.
+  La cadena de filtros, las anotaciones de permisos, el manejo de 401 y 403 y la matriz de pruebas quedan igual.
+</div>
+
+</main>
+</body>
+</html>
