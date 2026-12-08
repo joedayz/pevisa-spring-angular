@@ -1,11 +1,6 @@
 package pe.com.pevisa.repuesto.exception;
 
 /**
- * TODO 2: Base de los errores de negocio.
- *   - Clase abstracta que extiende RuntimeException.
- *   - Campo CodigoError codigo + getter getCodigo().
- *   - Constructor protegido (CodigoError codigo, String mensaje).
- *
  *   Después, hacer que RepuestoNotFoundException y PedidoNotFoundException la extiendan
  *   (conservando sus constructores actuales), y crear CodigoDuplicadoException y
  *   ConflictoVersionException.
@@ -13,5 +8,16 @@ package pe.com.pevisa.repuesto.exception;
  *   Pregunta: ¿qué diferencia hay entre un error de negocio y uno técnico en cuanto a
  *   mensaje al cliente, nivel de log y quién lo corrige?
  */
-public abstract class NegocioException {
+public abstract class NegocioException extends RuntimeException {
+
+    private final CodigoError codigo;
+
+    protected NegocioException(CodigoError codigo, String mensaje) {
+        super(mensaje);
+        this.codigo = codigo;
+    }
+
+    public CodigoError getCodigo() {
+        return codigo;
+    }
 }

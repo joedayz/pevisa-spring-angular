@@ -11,5 +11,6 @@
     <file url="file://$PROJECT_DIR$/sb-04-flyway/start/src/main/java" charset="UTF-8" />
     <file url="file://$PROJECT_DIR$/sb-05-redis-cache/start/src/main/java" charset="UTF-8" />
     <file url="file://$PROJECT_DIR$/sb-06-openapi-dtos/start/src/main/java" charset="UTF-8" />
+    <file url="file://$PROJECT_DIR$/sb-07-manejo-errores/start/src/main/java" charset="UTF-8" />
   </component>
 </project>

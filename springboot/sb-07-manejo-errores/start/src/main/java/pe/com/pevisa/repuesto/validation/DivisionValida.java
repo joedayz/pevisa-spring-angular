@@ -1,15 +1,26 @@
 package pe.com.pevisa.repuesto.validation;
 
+import jakarta.validation.Constraint;
+import jakarta.validation.Payload;
+
+import java.lang.annotation.*;
+
 /**
- * TODO 7: Restricción propia de Bean Validation.
- *   - @interface con @Constraint(validatedBy = DivisionValidaValidator.class), @Target({FIELD, PARAMETER}),
- *     @Retention(RUNTIME) y los tres atributos obligatorios: message(), groups(), payload().
- *   - Crear DivisionValidaValidator (ConstraintValidator<DivisionValida, String>):
- *       null o en blanco -> true (de eso se encarga @NotBlank: un campo, un mensaje)
- *       división válida  -> true
- *       otro valor       -> false, con un mensaje que liste las divisiones permitidas
- *                           (context.disableDefaultConstraintViolation() + buildConstraintViolationWithTemplate)
- *   - Aplicarla en RepuestoRequest.division.
+ * Restricción propia de Bean Validation: el valor debe ser una de las divisiones
+ * de {@link pe.com.pevisa.repuesto.model.Division}.
+ *
+ * Se usa igual que @NotBlank o @Size. Los valores null o en blanco se consideran
+ * válidos aquí: de esos se encarga @NotBlank. Así un campo vacío produce un solo
+ * mensaje y no dos.
  */
+@Documented
+@Target({ElementType.FIELD, ElementType.PARAMETER})
+@Retention(RetentionPolicy.RUNTIME)
+@Constraint(validatedBy = DivisionValidaValidator.class)
 public @interface DivisionValida {
+    String message() default "debe ser una división válida";
+
+    Class<?>[] groups() default {};
+
+    Class<? extends Payload>[] payload() default {};
 }

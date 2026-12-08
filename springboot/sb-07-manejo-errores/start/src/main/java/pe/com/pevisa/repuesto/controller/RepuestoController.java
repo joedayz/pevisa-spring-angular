@@ -5,10 +5,16 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import pe.com.pevisa.repuesto.docs.RespuestaConflicto;
 import pe.com.pevisa.repuesto.docs.RespuestaNoEncontrado;
 import pe.com.pevisa.repuesto.docs.RespuestaValidacion;
 import pe.com.pevisa.repuesto.dto.PageResponse;
@@ -22,18 +28,9 @@ import java.util.List;
  * SB-06: solo se agregan anotaciones de documentación. La lógica de cada
  * endpoint no cambia.
  *
- * Regla: se documentan únicamente las respuestas que la API realmente
- * produce hoy. Un contrato que promete un 409 que el servidor no devuelve
- * es peor que no documentarlo (los errores de BD se tratan en SB-07).
- */
-/**
- * TODO 15: Validar los parámetros de consulta de /paginado, /stock-bajo y /buscar con @Min, @Max,
- *          @Pattern (lista cerrada para ordenarPor) y @NotBlank. No agregar @Validated a la clase:
- *          Spring 6.1+ valida los parámetros solo y lanza HandlerMethodValidationException.
- *          Documentar el 400 con @RespuestaValidacion y, como esos métodos ya declaran un
- *          @ApiResponse, declarar también el 200.
- *          Pregunta: ¿por qué ordenarPor necesita una lista cerrada?
- * TODO 16: Agregar @RespuestaConflicto a POST y PUT.
+ * Regla: se documentan únicamente las respuestas que la API realmente produce.
+ * Desde SB-07 el 400 y el 409 existen de verdad (GlobalExceptionHandlerTest lo
+ * comprueba), por eso ya se documentan.
  */
 @RestController
 @RequestMapping("/api/v1/repuestos")
@@ -58,26 +55,46 @@ public class RepuestoController {
 
     @Operation(summary = "Listar repuestos paginados",
             description = "Siempre paginar en producción: un listado sin límite sobre un catálogo grande no escala.")
+    @ApiResponse(responseCode = "200", description = "Una página de repuestos")
+    @RespuestaValidacion
     @GetMapping("/paginado")
     public PageResponse<RepuestoResponse> listarPaginado(
-            @Parameter(description = "Número de página, empezando en 0") @RequestParam(defaultValue = "0") int pagina,
-            @Parameter(description = "Elementos por página") @RequestParam(defaultValue = "10") int tamano,
-            @Parameter(description = "Campo de ordenamiento", example = "precio") @RequestParam(defaultValue = "codigo") String ordenarPor) {
+            @Parameter(description = "Número de página, empezando en 0")
+            @RequestParam(defaultValue = "0")
+            @Min(value = 0, message = "debe ser mayor o igual a 0") int pagina,
+            @Parameter(description = "Elementos por página (máximo 100)")
+            @RequestParam(defaultValue = "10")
+            @Min(value = 1, message = "debe ser al menos 1")
+            @Max(value = 100, message = "no puede superar 100") int tamano,
+            // Lista cerrada: un nombre libre llega a Sort.by() y revienta con un error de Spring Data.
+            @Parameter(description = "Campo de ordenamiento", example = "precio")
+            @RequestParam(defaultValue = "codigo")
+            @Pattern(regexp = "codigo|descripcion|division|marca|precio|stock|createdAt|updatedAt",
+                    message = "debe ser uno de: codigo, descripcion, division, marca, precio, stock, createdAt, updatedAt") String ordenarPor) {
         return servicio.listarPaginado(pagina, tamano, ordenarPor);
     }
 
     @Operation(summary = "Repuestos con stock bajo",
             description = "Repuestos con stock menor al umbral, del más bajo al más alto. No usa caché: el stock cambia con cada venta.")
+    @ApiResponse(responseCode = "200", description = "Repuestos con stock bajo, del más bajo al más alto")
+    @RespuestaValidacion
     @GetMapping("/stock-bajo")
     public List<RepuestoResponse> stockBajo(
-            @Parameter(description = "Se listan los repuestos con stock menor a este valor") @RequestParam(defaultValue = "10") int umbral) {
+            @Parameter(description = "Se listan los repuestos con stock menor a este valor")
+            @RequestParam(defaultValue = "10")
+            @Min(value = 0, message = "no puede ser negativo") int umbral) {
         return servicio.buscarConStockBajo(umbral);
     }
 
     @Operation(summary = "Buscar por descripción", description = "Búsqueda por texto contenido en la descripción, sin distinguir mayúsculas.")
+    @ApiResponse(responseCode = "200", description = "Repuestos cuya descripción contiene el texto")
+    @RespuestaValidacion
     @GetMapping("/buscar")
     public List<RepuestoResponse> buscar(
-            @Parameter(description = "Texto a buscar", example = "toyota") @RequestParam String q) {
+            @Parameter(description = "Texto a buscar", example = "toyota")
+            @RequestParam
+            @NotBlank(message = "es obligatorio")
+            @Size(max = 100, message = "no puede superar 100 caracteres") String q) {
         return servicio.buscar(q);
     }
 
@@ -92,6 +109,7 @@ public class RepuestoController {
     @Operation(summary = "Crear un repuesto")
     @ApiResponse(responseCode = "201", description = "Repuesto creado")
     @RespuestaValidacion
+    @RespuestaConflicto
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public RepuestoResponse crear(@Valid @RequestBody RepuestoRequest request) {
@@ -103,6 +121,7 @@ public class RepuestoController {
     @ApiResponse(responseCode = "200", description = "El repuesto actualizado")
     @RespuestaValidacion
     @RespuestaNoEncontrado
+    @RespuestaConflicto
     @PutMapping("/{id}")
     public RepuestoResponse actualizar(
             @Parameter(description = "Id del repuesto", example = "7") @PathVariable Long id,

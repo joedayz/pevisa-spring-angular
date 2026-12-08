@@ -16,6 +16,8 @@ import static pe.com.pevisa.repuesto.config.RedisCacheConfig.REPUESTOS_POR_DIVIS
 import pe.com.pevisa.repuesto.dto.PageResponse;
 import pe.com.pevisa.repuesto.dto.RepuestoRequest;
 import pe.com.pevisa.repuesto.dto.RepuestoResponse;
+import pe.com.pevisa.repuesto.exception.CodigoDuplicadoException;
+import pe.com.pevisa.repuesto.exception.ConflictoVersionException;
 import pe.com.pevisa.repuesto.exception.RepuestoNotFoundException;
 import pe.com.pevisa.repuesto.mapper.RepuestoMapper;
 import pe.com.pevisa.repuesto.model.Repuesto;
@@ -47,14 +49,6 @@ import java.util.List;
  *     y cualquier escritura invalida todas las combinaciones.
  *   - buscarConStockBajo(): el stock cambia con cada venta; un dato de hace
  *     5 minutos puede ser incorrecto para quien reabastece.
- */
-/**
- * TODO 11: crear() debe lanzar CodigoDuplicadoException (no IllegalArgumentException).
- * TODO 12: actualizar():
- *   - si request.getVersion() != null y no coincide con la versión de la entidad, lanzar
- *     ConflictoVersionException ANTES de modificar nada;
- *   - guardar con saveAndFlush() en vez de save(). Pregunta: ¿qué versión devolvería la respuesta
- *     si se usara save()? ¿y qué pasaría con el siguiente PUT del cliente?
  */
 @Slf4j
 @Service
@@ -112,9 +106,11 @@ public class RepuestoService {
     @CacheEvict(cacheNames = REPUESTOS_POR_DIVISION, allEntries = true)
     @Transactional
     public RepuestoResponse crear(RepuestoRequest request) {
+        // Pre-chequeo: da un mensaje claro en el caso normal. La garantía real es la
+        // constraint repuestos_codigo_uq: si dos peticiones pasan este chequeo a la vez,
+        // la segunda choca con el UNIQUE y GlobalExceptionHandler también responde 409.
         if (repositorio.existsByCodigo(request.getCodigo())) {
-            throw new IllegalArgumentException(
-                    "Ya existe un repuesto con el código: " + request.getCodigo());
+            throw new CodigoDuplicadoException(request.getCodigo());
         }
         return mapper.toResponse(repositorio.save(mapper.toEntity(request)));
     }
@@ -129,8 +125,22 @@ public class RepuestoService {
     public RepuestoResponse actualizar(Long id, RepuestoRequest request) {
         Repuesto existente = repositorio.findById(id)
                 .orElseThrow(() -> new RepuestoNotFoundException(id));
+        // Control de versión explícito: si el cliente envía la versión que leyó y ya no
+        // es la vigente, alguien más modificó el repuesto. Se rechaza antes de pisarlo.
+        // @Version en la entidad cubre el caso restante: dos PUT simultáneos que
+        // leyeron la misma versión dentro del servidor.
+        if (request.getVersion() != null && !request.getVersion().equals(existente.getVersion())) {
+            throw new ConflictoVersionException(id, request.getVersion(), existente.getVersion());
+        }
+
         mapper.actualizarEntidad(request, existente);
-        return mapper.toResponse(repositorio.save(existente));
+
+        // saveAndFlush y no save: el UPDATE se ejecuta aquí, así (1) un código duplicado o
+        // un conflicto de versión se detectan DENTRO del método y no al hacer commit, y
+        // (2) la respuesta ya trae la versión incrementada. Con save() la versión se
+        // incrementa al hacer commit, la respuesta devolvería la anterior y el siguiente
+        // PUT del cliente sería rechazado con 409 sin motivo.
+        return mapper.toResponse(repositorio.saveAndFlush(existente));
     }
 
     @Caching(evict = {

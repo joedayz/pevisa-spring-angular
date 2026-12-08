@@ -54,12 +54,15 @@ public class Repuesto {
     @Column(name = "stock", nullable = false)
     private Integer stock;
 
-    // TODO 13: Bloqueo optimista. Crear la migración V5__agregar_version_optimista.sql
-    //          (BIGINT NOT NULL DEFAULT 0) en db/migration, y su versión H2 en db/migration-test
-    //          (BIGINT DEFAULT 0 NOT NULL). Después agregar aquí:
-    //              @Version @Column(name = "version", nullable = false) private Long version;
-    //          Orden correcto (SB-04): primero la migración, después el campo Java.
-    //          Con ddl-auto: validate, ¿qué pasa si se invierte el orden?
+    /**
+     * Bloqueo optimista (V5). Hibernate agrega "AND version = ?" a cada UPDATE y
+     * suma 1 al guardar; si otra transacción ya cambió la fila, el UPDATE no
+     * afecta ninguna fila y se lanza OptimisticLockingFailureException.
+     * Nadie lo asigna a mano: no va en el builder ni en los DTOs de entrada.
+     */
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
